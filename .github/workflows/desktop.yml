@@ -34,3 +34,28 @@ jobs:
           dotnet publish AvaStudio.Desktop/AvaStudio.Desktop.csproj
           -c Release -r ${{ matrix.rid }} --self-contained true
           -p:PublishAot=true -p:TrimmerSingleWarn=false
+          -o artifacts/desktop
+      - name: Open and close the published Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath ./artifacts/desktop/AvaStudio.Desktop.exe -PassThru
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ($app.MainWindowHandle -eq 0 -and !$app.HasExited -and $timer.Elapsed.TotalSeconds -lt 30) {
+              Start-Sleep -Milliseconds 200
+              $app.Refresh()
+            }
+            if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "No visible player window" }
+            if (!$app.WaitForInputIdle(15000)) { throw "Window did not become responsive" }
+            Write-Host "Opened $($app.MainWindowTitle)"
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(20000)) { throw "Window did not close" }
+            if ($app.ExitCode -ne 0) { throw "Unexpected exit code $($app.ExitCode)" }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+            $log = Join-Path $env:LOCALAPPDATA 'AvaStudio/logs/crash.log'
+            if (Test-Path $log) {
+              Get-Content $log -Tail 25
+              throw "AvaStudio logged an unhandled exception"
+            }
+          }
