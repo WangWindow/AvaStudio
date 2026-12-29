@@ -63,7 +63,6 @@ public sealed class MpvSession : IPlaybackSession
     private double? _buffering;
     private PlaybackFailure? _failure;
     private PlaybackLifecycle _lifecycle = PlaybackLifecycle.Running;
-    private bool _paused;
     private bool _loadInFlight;
     private bool _sawStartFile;
     private long _loadGeneration;
@@ -201,7 +200,6 @@ public sealed class MpvSession : IPlaybackSession
                 _loadInFlight = false;
                 _phase = PlaybackPhase.Stopped;
                 _intent = PlaybackIntent.Stop;
-                _paused = false;
                 _isSeeking = false;
                 _pausedForCache = false;
                 _buffering = null;
@@ -385,7 +383,6 @@ public sealed class MpvSession : IPlaybackSession
                 _audioFormat = null;
                 _mediaTitle = null;
                 _failure = null;
-                _paused = false;
                 _isSeeking = false;
                 _pausedForCache = false;
                 _buffering = null;
@@ -402,9 +399,6 @@ public sealed class MpvSession : IPlaybackSession
                 _loadGeneration = generation;
                 _pending.Add(requestId, completion);
             });
-
-            // keep-open leaves pause set at end-of-file; clear it before the new file starts.
-            _ = SetPropertyNoReply("pause", LibMpv.FormatFlag, static data => Marshal.WriteInt32(data, 0));
 
             using MpvArgv argv = MpvArgv.Create("loadfile", source.Path, "replace");
             submitError = LibMpv.mpv_command_async(_context, requestId, argv.Pointer);
@@ -817,12 +811,15 @@ public sealed class MpvSession : IPlaybackSession
                 return;
             }
 
+            // keep-open can set pause again at the previous EOF, even after loadfile was
+            // submitted. Resume only once FILE_LOADED belongs to the active generation.
+            _ = SetPropertyNoReply("pause", LibMpv.FormatFlag, static data => Marshal.WriteInt32(data, 0));
             _loadInFlight = false;
             _inFlightLoadId = 0;
             _sawStartFile = true;
             _failure = null;
-            _phase = _paused ? PlaybackPhase.Paused : PlaybackPhase.Playing;
-            _intent = _paused ? PlaybackIntent.Pause : PlaybackIntent.Play;
+            _phase = PlaybackPhase.Playing;
+            _intent = PlaybackIntent.Play;
             _isSeeking = false;
             _pausedForCache = false;
             _buffering = null;
@@ -965,7 +962,6 @@ public sealed class MpvSession : IPlaybackSession
 
                     _phase = PlaybackPhase.Ended;
                     _intent = PlaybackIntent.Stop;
-                    _paused = true;
                     _loadInFlight = false;
                     _inFlightLoadId = 0;
                     _isSeeking = false;
@@ -1104,8 +1100,6 @@ public sealed class MpvSession : IPlaybackSession
                 {
                     Mutate(() =>
                     {
-                        _paused = paused;
-
                         // keep-open reports pause=true at EOF; Ended owns that state.
                         if (_phase is PlaybackPhase.Playing or PlaybackPhase.Paused)
                         {
@@ -1129,7 +1123,6 @@ public sealed class MpvSession : IPlaybackSession
                         {
                             _phase = PlaybackPhase.Ended;
                             _intent = PlaybackIntent.Stop;
-                            _paused = true;
                             _loadInFlight = false;
                             _inFlightLoadId = 0;
                             _isSeeking = false;

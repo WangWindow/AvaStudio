@@ -71,5 +71,5 @@ ffmpeg -f lavfi -i 'testsrc2=size=960x540:rate=24:duration=60' -an \
 ## 回归检查
 
 - `dotnet test AvaStudio.slnx -c Release` 覆盖队列去重与删除、缓存升级、并发写封面、历史开关、取消、音频时长、视频像素等行为。
-- [PR 检查](../.github/workflows/desktop.yml)在 Windows 和 Linux x64 构建 NativeAOT。Windows 运行发布后的程序，校验私有运行库、[合成视频](../AvaStudio.Tests/Fixtures/README.md)的播放记录、时长及退出状态。
+- [PR 检查](../.github/workflows/desktop.yml)在 Windows 和 Linux x64 构建 NativeAOT。Windows 运行发布后的程序，校验私有运行库、[合成视频](../AvaStudio.Tests/Fixtures/README.md)连续三项的播放顺序、时长及退出状态。
 - Linux X11 手工与脚本检查包括播放暂停、进度与音量、MPRIS、全屏切换、GLX 和无 GLX 回退、搜索、播放列表、历史开关、损坏文件恢复和快速退出。
