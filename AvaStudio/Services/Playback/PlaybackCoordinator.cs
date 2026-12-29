@@ -77,7 +77,9 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     }
 
     /// <summary>当前运行时队列。</summary>
-    public ObservableCollection<MediaItem> Queue { get; } = [];
+    public ObservableCollection<MediaItem> Queue => _queue;
+
+    private readonly PlaybackQueue _queue = [];
 
     /// <summary>当前播放条目；没有媒体时为 null。</summary>
     public MediaItem? CurrentItem => _currentItem;
@@ -359,18 +361,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>向队列追加条目，跳过已存在的路径。</summary>
     public int AddToQueue(IEnumerable<MediaItem> items)
     {
-        var added = 0;
-        foreach (var item in items)
-        {
-            if (IndexOf(item) >= 0)
-            {
-                continue;
-            }
-
-            Queue.Add(item);
-            added++;
-        }
-
+        var added = _queue.AddRange(items);
         if (_currentIndex < 0 && Queue.Count > 0)
         {
             SetCurrentIndex(0, notifyItemChanged: false);
@@ -542,7 +533,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     {
         for (var index = 0; index < Queue.Count; index++)
         {
-            if (string.Equals(Queue[index].Path, item.Path, StringComparison.OrdinalIgnoreCase))
+            if (MediaPath.Comparer.Equals(Queue[index].Path, item.Path))
             {
                 return index;
             }
@@ -644,23 +635,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>把外部提供的集合替换为运行时队列，并定位当前条目。</summary>
     private void ReplaceQueue(IReadOnlyList<MediaItem> context, MediaItem current)
     {
-        Queue.Clear();
-        foreach (var item in context)
-        {
-            if (IndexOf(item) < 0)
-            {
-                Queue.Add(item);
-            }
-        }
-
-        var index = IndexOf(current);
-        if (index < 0)
-        {
-            Queue.Add(current);
-            index = Queue.Count - 1;
-        }
-
-        SetCurrentIndex(index);
+        SetCurrentIndex(_queue.Replace(context, current));
     }
 
     /// <summary>更新当前索引并通知界面。</summary>

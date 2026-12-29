@@ -1,3 +1,4 @@
+using AvaStudio.Models;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -47,9 +48,9 @@ public sealed class AppSettingsService
 
     private readonly string _settingsFilePath;
 
-    public AppSettingsService()
+    public AppSettingsService(string? settingsDirectory = null)
     {
-        SettingsDirectory = Path.Combine(
+        SettingsDirectory = settingsDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             SettingsFolderName);
         _settingsFilePath = Path.Combine(SettingsDirectory, SettingsFileName);
@@ -255,7 +256,7 @@ public sealed class AppSettingsService
             return SettingsAddResult.InvalidPath;
         }
 
-        if (target.Any(existing => string.Equals(existing, normalized, StringComparison.OrdinalIgnoreCase)))
+        if (target.Any(existing => MediaPath.Comparer.Equals(existing, normalized)))
         {
             return SettingsAddResult.Duplicate;
         }
@@ -276,7 +277,7 @@ public sealed class AppSettingsService
     {
         var normalized = NormalizePath(path);
         var existing = target.FirstOrDefault(item =>
-            string.Equals(item, normalized, StringComparison.OrdinalIgnoreCase));
+            MediaPath.Comparer.Equals(item, normalized));
         if (existing is null)
         {
             return false;
@@ -390,7 +391,7 @@ public sealed class AppSettingsService
                 continue;
             }
 
-            if (!target.Any(existing => string.Equals(existing, normalized, StringComparison.OrdinalIgnoreCase)))
+            if (!target.Any(existing => MediaPath.Comparer.Equals(existing, normalized)))
             {
                 target.Add(normalized);
             }

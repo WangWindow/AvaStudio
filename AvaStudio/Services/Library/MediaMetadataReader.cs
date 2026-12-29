@@ -33,7 +33,7 @@ public sealed class MediaMetadataReader
 
     /// <summary>目录 → 回退封面路径的缓存，避免同目录每首歌都探测文件。</summary>
     private readonly ConcurrentDictionary<string, string?> _folderArtworkCache =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(MediaPath.Comparer);
 
     public MediaMetadataReader(ArtworkStore artworkStore, IVideoThumbnailProvider? videoThumbnailProvider = null)
     {
@@ -70,7 +70,7 @@ public sealed class MediaMetadataReader
         uint? trackNumber = null;
         uint? year = null;
         TimeSpan duration = TimeSpan.Zero;
-        string? artworkPath = previous?.ArtworkPath;
+        string? artworkPath = null;
 
         try
         {

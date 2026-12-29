@@ -64,6 +64,7 @@ public sealed class VideoDirectoryNode
         Path = path;
         Children = children;
         Videos = videos;
+        TotalVideoCount = videos.Count + children.Sum(static child => child.TotalVideoCount);
     }
 
     /// <summary>目录绝对路径。</summary>
@@ -93,7 +94,7 @@ public sealed class VideoDirectoryNode
     public int VideoCount => Videos.Count;
 
     /// <summary>递归视频总数。</summary>
-    public int TotalVideoCount => Videos.Count + Children.Sum(static child => child.TotalVideoCount);
+    public int TotalVideoCount { get; }
 
     /// <summary>目录项总数（直接视频 + 子目录）。</summary>
     public int ItemCount => Videos.Count + Children.Count;
@@ -144,6 +145,21 @@ public sealed class LibrarySnapshot(
 {
     /// <summary>空资料库快照。</summary>
     public static LibrarySnapshot Empty { get; } = new([], [], [], [], [], [], []);
+
+    private readonly Dictionary<string, MediaItem> _byPath = Index(items);
+
+    private static Dictionary<string, MediaItem> Index(IReadOnlyList<MediaItem> items)
+    {
+        var result = new Dictionary<string, MediaItem>(items.Count, MediaPath.Comparer);
+        foreach (var item in items)
+        {
+            result.TryAdd(item.Path, item);
+        }
+
+        return result;
+    }
+
+    internal MediaItem? Find(string path) => _byPath.GetValueOrDefault(path);
 
     /// <summary>全部媒体条目。</summary>
     public IReadOnlyList<MediaItem> Items { get; } = items;

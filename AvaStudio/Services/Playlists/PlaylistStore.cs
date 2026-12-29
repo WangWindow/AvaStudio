@@ -89,14 +89,14 @@ public sealed class PlaylistStore
     /// <summary>向播放列表添加条目，跳过重复路径，返回实际添加数量。</summary>
     public int AddItems(PlaylistModel playlist, IEnumerable<MediaItem> items)
     {
+        var paths = new HashSet<string>(playlist.Items.Select(item => item.Path), MediaPath.Comparer);
         var added = 0;
         _suppressSave = true;
         try
         {
             foreach (var item in items)
             {
-                if (playlist.Items.Any(existing =>
-                        string.Equals(existing.Path, item.Path, StringComparison.OrdinalIgnoreCase)))
+                if (!paths.Add(item.Path))
                 {
                     continue;
                 }
