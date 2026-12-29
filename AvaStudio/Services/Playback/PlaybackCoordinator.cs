@@ -165,6 +165,19 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
         try
         {
+            if (PlaybackError is not null)
+            {
+                var refreshed = await _library.ReloadItemAsync(item, cancellationToken).ConfigureAwait(true);
+                if (_disposed || !ReferenceEquals(item, _currentItem))
+                {
+                    return;
+                }
+
+                item = refreshed;
+                _queue[_currentIndex] = item;
+                SetCurrentIndex(_currentIndex);
+            }
+
             var session = await EnsureSessionAsync(cancellationToken).ConfigureAwait(true);
             if (_disposed || !ReferenceEquals(_currentItem, item))
             {
@@ -200,7 +213,8 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         try
         {
             // 队列首次加入条目时当前项已存在但引擎尚未加载；此时按播放应打开当前文件。
-            if (_snapshot.Phase == PlaybackPhase.Idle || !MediaPath.Comparer.Equals(_snapshot.Source?.Path, _currentItem.Path))
+            if (PlaybackError is not null || _snapshot.Phase == PlaybackPhase.Idle ||
+                !MediaPath.Comparer.Equals(_snapshot.Source?.Path, _currentItem.Path))
             {
                 await PlayCurrentAsync(cancellationToken).ConfigureAwait(true);
                 return;

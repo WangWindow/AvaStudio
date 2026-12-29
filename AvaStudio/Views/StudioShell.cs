@@ -45,6 +45,7 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
     private bool _controlsHovered;
     private bool _playing;
     private bool _loading;
+    private PlaybackPhase _previousPhase = PlaybackPhase.Idle;
     private bool _querying;
     private string _searchText = "";
     private string? _notice;
@@ -306,6 +307,14 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
     private void PlaybackChanged(object? sender, EventArgs e)
     {
         var snapshot = Player.Snapshot;
+        // 续播会直接进入 Opening。只有停止或片尾确实回收会话后才收起视频页。
+        if (_immersive && Player.IsVideo && (snapshot.Phase == PlaybackPhase.Stopped ||
+            _previousPhase == PlaybackPhase.Ended && snapshot.Phase == PlaybackPhase.Idle))
+        {
+            SetImmersive(false);
+        }
+
+        _previousPhase = snapshot.Phase;
         var playing = snapshot.Phase == PlaybackPhase.Playing;
         var loading = snapshot.Phase == PlaybackPhase.Opening;
         if (playing != _playing || loading != _loading || _shuffle != Player.IsShuffle || _repeat != Player.RepeatMode)

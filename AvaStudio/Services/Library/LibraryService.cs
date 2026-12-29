@@ -291,6 +291,10 @@ public sealed class LibraryService
         }, token);
     }
 
+    /// <summary>失败后重试时文件可能已修复。重新读取元数据，保留首次加入时间。</summary>
+    internal Task<MediaItem> ReloadItemAsync(MediaItem item, CancellationToken token) =>
+        Task.Run(() => _reader.Read(item.Path, item), token);
+
     /// <summary>记录一次播放，并更新最近播放列表。</summary>
     public void MarkPlayed(MediaItem item)
     {

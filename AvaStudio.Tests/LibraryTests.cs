@@ -137,10 +137,16 @@ public sealed class LibraryTests : IDisposable
             attempts++;
             throw new DllNotFoundException();
         });
-        await player.PlayAsync(Item("one.mp4"));
+        var path = Path.Combine(_directory, "one.mp4");
+        File.WriteAllText(path, "broken");
+        await player.PlayAsync(Item(path) with { AddedUtc = DateTimeOffset.UnixEpoch });
         Assert.Contains("libmpv", player.PlaybackError);
+        File.WriteAllText(path, "different content");
         await player.PlayCurrentAsync();
         Assert.Equal(2, attempts);
+        Assert.Equal(new FileInfo(path).Length, player.CurrentItem!.FileSize);
+        Assert.Equal(DateTimeOffset.UnixEpoch, player.CurrentItem.AddedUtc);
+        Assert.Same(player.CurrentItem, Assert.Single(player.Queue));
         Assert.Empty(_library.RecentItems);
         await player.ClearQueueAsync();
         Assert.Null(player.PlaybackError);
