@@ -1,3 +1,4 @@
+using AvaStudio.Helpers;
 using AvaStudio.Models;
 using System;
 using System.Collections.Generic;
@@ -361,10 +362,8 @@ public sealed class AppSettingsService
                 UseGpuVideoRendering = UseGpuVideoRendering,
                 UseNativeVideoRendering = UseNativeVideoRendering,
             };
-            var json = JsonSerializer.Serialize(document, AppSettingsJsonContext.Default.AppSettingsDocument);
-            var temporaryPath = _settingsFilePath + ".tmp";
-            File.WriteAllText(temporaryPath, json);
-            File.Move(temporaryPath, _settingsFilePath, overwrite: true);
+            AtomicFile.Write(_settingsFilePath, stream =>
+                JsonSerializer.Serialize(stream, document, AppSettingsJsonContext.Default.AppSettingsDocument));
             return true;
         }
         catch (Exception exception) when (

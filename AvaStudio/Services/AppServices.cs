@@ -13,7 +13,7 @@ namespace AvaStudio.Services;
 
 /// <summary>
 /// 应用组合根：集中创建并持有跨页面共享的服务。
-/// 页面 ViewModel 只接收自己需要的服务，避免在视图层重新构造基础设施。
+/// 桌面窗口生命周期与播放器和系统媒体控制保持一致。
 /// </summary>
 public sealed class AppServices : IAsyncDisposable
 {
@@ -69,11 +69,11 @@ public sealed class AppServices : IAsyncDisposable
     public IMediaTransportService MediaTransport { get; }
 
     /// <summary>启动时读取缓存；有资料库位置时在后台刷新索引。</summary>
-    public async Task InitializeAsync()
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         // 系统媒体服务（包括可能超时的会话总线）不阻塞资料库首屏。
         _ = InitializeMediaTransportAsync();
-        await Library.InitializeAsync().ConfigureAwait(true);
+        await Library.InitializeAsync(cancellationToken).ConfigureAwait(true);
         if (_disposed)
         {
             return;
@@ -81,7 +81,7 @@ public sealed class AppServices : IAsyncDisposable
 
         if (Settings.MusicFolders.Count > 0 || Settings.VideoFolders.Count > 0)
         {
-            _ = Library.RefreshAsync();
+            _ = Library.RefreshAsync(cancellationToken: cancellationToken);
         }
     }
 

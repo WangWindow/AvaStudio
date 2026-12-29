@@ -10,6 +10,7 @@ internal static class MediaQuery
     public static MediaItem[] Select(IEnumerable<MediaItem> source, MediaOrder order, bool descending,
         string? search = null, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var query = search?.Trim();
         if (!string.IsNullOrEmpty(query))
         {
@@ -25,8 +26,13 @@ internal static class MediaQuery
 
         if (order == MediaOrder.Modified)
         {
-            return (descending ? source.OrderByDescending(item => item.FileModifiedTicks)
-                : source.OrderBy(item => item.FileModifiedTicks)).ToArray();
+            long Modified(MediaItem item)
+            {
+                token.ThrowIfCancellationRequested();
+                return item.FileModifiedTicks;
+            }
+
+            return (descending ? source.OrderByDescending(Modified) : source.OrderBy(Modified)).ToArray();
         }
 
         string SortKey(MediaItem item)

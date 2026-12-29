@@ -1,3 +1,4 @@
+using AvaStudio.Helpers;
 using System;
 using System.IO;
 using System.Security.Cryptography;
@@ -49,9 +50,7 @@ public sealed class ArtworkStore
             }
 
             System.IO.Directory.CreateDirectory(_directory);
-            var temporaryPath = path + ".tmp";
-            File.WriteAllBytes(temporaryPath, data);
-            File.Move(temporaryPath, path, overwrite: true);
+            AtomicFile.Write(path, stream => stream.Write(data));
             return path;
         }
         catch (Exception exception) when (

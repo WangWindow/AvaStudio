@@ -15,32 +15,8 @@ internal sealed partial class StudioShell
     private ArtistGroup? Artist => Catalog.Artists.FirstOrDefault(group => group.Name == _location.Key);
     private PlaylistModel? Playlist => _services.Playlists.Playlists.FirstOrDefault(list => list.Id == _location.Key);
 
-    private VideoDirectoryNode? Folder
-    {
-        get
-        {
-            if (_location.Key is not { } path)
-            {
-                return null;
-            }
-
-            var pending = new Stack<VideoDirectoryNode>(Catalog.VideoRoots);
-            while (pending.TryPop(out var node))
-            {
-                if (MediaPath.Comparer.Equals(node.Path, path))
-                {
-                    return node;
-                }
-
-                foreach (var child in node.Children)
-                {
-                    pending.Push(child);
-                }
-            }
-
-            return null;
-        }
-    }
+    private VideoDirectoryNode? Folder =>
+        _location.Key is { } path ? Catalog.Directories.GetValueOrDefault(path) : null;
 
     private Repeater Grid<T>(IReadOnlyList<T> source, Func<T, Node> template, bool wide = false)
     {
@@ -280,9 +256,18 @@ internal sealed partial class StudioShell
             return Box("page-body", tabs, subhead, Empty("文件夹为空", "此文件夹中没有视频。", icon: L.Folder));
         }
 
-        var sorted = Descending
-            ? folders.OrderByDescending(node => node.Name, StringComparer.CurrentCultureIgnoreCase)
-            : folders.OrderBy(node => node.Name, StringComparer.CurrentCultureIgnoreCase);
+        if (folders.Count == 0)
+        {
+            return Box("page-body", tabs, subhead, Grid(_tracks, item => MediaCard(item, _tracks), true));
+        }
+
+        var sorted = (Order, Descending) switch
+        {
+            (MediaOrder.Modified, true) => folders.OrderByDescending(node => node.LatestModifiedTicks),
+            (MediaOrder.Modified, false) => folders.OrderBy(node => node.LatestModifiedTicks),
+            (_, true) => folders.Reverse(),
+            _ => folders,
+        };
         var source = sorted.Cast<object>().Concat(_tracks).ToArray();
         return Box("page-body", tabs, subhead, Grid(source, entry => entry is VideoDirectoryNode dir
             ? Press(dir.Name, "card", () => Go(Page.Folders, dir.Path),

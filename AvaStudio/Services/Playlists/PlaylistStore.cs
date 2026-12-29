@@ -1,3 +1,4 @@
+using AvaStudio.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -206,10 +207,8 @@ public sealed class PlaylistStore
                     })
                     .ToList(),
             };
-            var json = JsonSerializer.Serialize(document, PlaylistJsonContext.Default.PlaylistDocument);
-            var temporaryPath = _filePath + ".tmp";
-            File.WriteAllText(temporaryPath, json);
-            File.Move(temporaryPath, _filePath, overwrite: true);
+            AtomicFile.Write(_filePath, stream =>
+                JsonSerializer.Serialize(stream, document, PlaylistJsonContext.Default.PlaylistDocument));
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or NotSupportedException)

@@ -49,7 +49,27 @@ public sealed class MediaMetadataReader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var fileInfo = new FileInfo(path);
+        return Read(new FileInfo(path), previous);
+    }
+
+    internal void ResetFolderArtwork() => _folderArtworkCache.Clear();
+
+    // 目录封面可能在录音文件本身没有变化时被新增或移除。丢失的内嵌封面要重新提取。
+    internal MediaItem? Reuse(MediaItem item)
+    {
+        if (item.Kind == MediaItemKind.Audio &&
+            (item.ArtworkPath is null || IsFolderArtworkPath(item.Path, item.ArtworkPath)))
+        {
+            var path = FindFolderArtwork(item.Path);
+            return MediaPath.Comparer.Equals(path, item.ArtworkPath) ? item : item with { ArtworkPath = path };
+        }
+
+        return File.Exists(item.ArtworkPath) ? item : null;
+    }
+
+    internal MediaItem Read(FileInfo fileInfo, MediaItem? previous, bool extractThumbnail = true)
+    {
+        var path = fileInfo.FullName;
         if (!fileInfo.Exists)
         {
             throw new FileNotFoundException("媒体文件不存在。", path);
@@ -113,7 +133,10 @@ public sealed class MediaMetadataReader
                 artworkPath = null;
             }
 
-            artworkPath ??= TryExtractVideoThumbnail(path);
+            if (extractThumbnail)
+            {
+                artworkPath ??= TryExtractVideoThumbnail(path);
+            }
         }
         else
         {

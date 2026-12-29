@@ -1,3 +1,4 @@
+using AvaStudio.Helpers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AvaStudio.Models;
@@ -8,12 +9,15 @@ namespace AvaStudio.Services.Library;
 /// <summary>
 /// 本地资料库：枚举配置目录、读取标签、缓存元数据并按歌曲/专辑/艺术家/视频文件夹聚合。
 /// 扫描在后台线程完成；完成后的不可变 <see cref="Snapshot"/> 在 UI 线程替换，
-/// 页面 ViewModel 只消费快照，不直接访问文件系统。
+/// AwAUI 页面只消费快照，不直接访问文件系统。
 /// </summary>
 public sealed class LibraryService
 {
     /// <summary>资料库缓存文件名。</summary>
     private const string CacheFileName = "library-cache.json";
+
+    // v4 为 NativeAOT 显式选择解析器，并以标题拼音排序。v3 可先显示，在下次扫描时重读标签。
+    private const int CacheVersion = 4;
 
     /// <summary>最近播放记录文件名。</summary>
     private const string RecentFileName = "recent.json";
@@ -35,6 +39,8 @@ public sealed class LibraryService
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     private List<MediaItem> _recentItems = [];
+    private bool _upgradeCache;
+    private int _historyRevision;
     private CancellationTokenSource? _scanCancellation;
     private LibrarySnapshot _snapshot = LibrarySnapshot.Empty;
 
@@ -79,27 +85,43 @@ public sealed class LibraryService
     /// </summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        // 在 UI 线程捕获配置。后台枚举期间用户可以继续修改目录集合。
-        var videoRoots = _settings.VideoFolders.ToArray();
-        var hasLibrary = videoRoots.Length > 0 || _settings.MusicFolders.Count > 0;
-        var recordRecent = _settings.RecordRecentPlayback;
-        var (snapshot, recent) = await Task.Run(() =>
+        await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        try
         {
-            var cached = hasLibrary ? LoadCache() ?? [] : [];
-            var items = cached.Where(static item => !string.IsNullOrWhiteSpace(item?.Path))
-                .DistinctBy(static item => item.Path, MediaPath.Comparer)
-                .ToArray();
-            var history = recordRecent
-                ? (LoadRecent() ?? []).Where(static item => File.Exists(item?.Path)).ToList()
-                : [];
-            return (BuildSnapshot(items, videoRoots, new HashSet<string>(MediaPath.Comparer)), history);
-        }, cancellationToken).ConfigureAwait(true);
+            // 在 UI 线程捕获配置。后台读取期间用户可以继续操作和清空历史。
+            var videoRoots = _settings.VideoFolders.ToArray();
+            var hasLibrary = videoRoots.Length > 0 || _settings.MusicFolders.Count > 0;
+            var recordRecent = _settings.RecordRecentPlayback;
+            var revision = _historyRevision;
+            var (snapshot, upgrade, recent) = await Task.Run(() =>
+            {
+                var cache = hasLibrary ? LoadCache() : null;
+                var items = (cache?.Items ?? []).Where(static item => !string.IsNullOrWhiteSpace(item?.Path))
+                    .DistinctBy(static item => item.Path, MediaPath.Comparer)
+                    .ToArray();
+                var history = recordRecent
+                    ? (LoadRecent() ?? []).Where(static item => File.Exists(item?.Path)).ToList()
+                    : [];
+                var snapshot = BuildSnapshot(items, videoRoots, new HashSet<string>(MediaPath.Comparer));
+                return (snapshot, cache is { Version: < CacheVersion }, history);
+            }, cancellationToken).ConfigureAwait(true);
 
-        _snapshot = snapshot;
-        _recentItems = _settings.RecordRecentPlayback ? recent : [];
-        if (!_settings.RecordRecentPlayback)
+            cancellationToken.ThrowIfCancellationRequested();
+            _snapshot = snapshot;
+            _upgradeCache = upgrade;
+            if (revision == _historyRevision && _settings.RecordRecentPlayback)
+            {
+                _recentItems = recent;
+            }
+
+            if (!_settings.RecordRecentPlayback)
+            {
+                DeleteRecentFile();
+            }
+        }
+        finally
         {
-            DeleteRecentFile();
+            _refreshGate.Release();
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
@@ -126,6 +148,7 @@ public sealed class LibraryService
 
             var (snapshot, updated) = await Task.Run(() =>
             {
+                _reader.ResetFolderArtwork();
                 var tree = EnumerateMediaTree(musicFolders, videoFolders, token);
                 var files = tree.Files;
                 var results = new MediaItem[files.Count];
@@ -141,15 +164,18 @@ public sealed class LibraryService
                     var cached = previous.Find(file.Path);
                     try
                     {
-                        if (cached is not null && IsUnchanged(cached, file)
-                            && cached.Kind == file.Kind
-                            && (file.Kind != MediaItemKind.Video || File.Exists(cached.ArtworkPath)))
+                        if (cached is not null && !_upgradeCache && cached.Kind == file.Kind &&
+                            IsUnchanged(cached, file.Info) && _reader.Reuse(cached) is { } usable)
                         {
-                            results[index] = cached;
+                            results[index] = usable;
                         }
                         else
                         {
-                            results[index] = _reader.Read(file.Path, cached);
+                            results[index] = _reader.Read(file.Info, cached);
+                        }
+
+                        if (!ReferenceEquals(results[index], cached))
+                        {
                             Interlocked.Increment(ref updatedCount);
                         }
                     }
@@ -168,13 +194,15 @@ public sealed class LibraryService
                 });
 
                 token.ThrowIfCancellationRequested();
-                var items = results.Where(static item => item is not null)
-                    .OrderBy(static item => item.DisplayTitle, StringComparer.CurrentCultureIgnoreCase)
-                    .ToArray();
+                var changed = _upgradeCache || updatedCount > 0 || files.Count != previous.Items.Count
+                    || Array.IndexOf(results, null) >= 0;
+                var items = changed
+                    ? MediaQuery.Select(results.OfType<MediaItem>(), MediaOrder.Title, false, token: token)
+                    : previous.Items.ToArray();
                 var next = BuildSnapshot(items, videoFolders, tree.VideoDirectories);
                 token.ThrowIfCancellationRequested();
-                // 仅在文件增删或修改后重写 JSON；空目录变动仍反映到新快照。
-                if (updatedCount > 0 || items.Length != previous.Items.Count || items.Length == 0)
+                // 空目录变动仍反映到新快照，未变更的媒体不重复排序或写盘。
+                if (changed)
                 {
                     SaveCache(items);
                 }
@@ -183,6 +211,7 @@ public sealed class LibraryService
             }, token).ConfigureAwait(true);
 
             _snapshot = snapshot;
+            _upgradeCache = false;
             SetScanState(false, snapshot.Items.Count > 0
                 ? $"资料库已更新：{snapshot.MusicItems.Count} 首歌曲，{snapshot.VideoItems.Count} 个视频"
                 : musicFolders.Length + videoFolders.Length == 0
@@ -246,9 +275,12 @@ public sealed class LibraryService
                 try
                 {
                     var path = paths[index];
-                    items[index] = snapshot.Find(path)
-                        ?? recent.FirstOrDefault(item => MediaPath.Comparer.Equals(item.Path, path))
-                        ?? _reader.Read(path);
+                    var info = new FileInfo(path);
+                    var cached = snapshot.Find(path)
+                        ?? recent.FirstOrDefault(item => MediaPath.Comparer.Equals(item.Path, path));
+                    items[index] = cached is not null && IsUnchanged(cached, info)
+                        ? cached
+                        : _reader.Read(info, cached, extractThumbnail: paths.Length == 1);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
@@ -270,6 +302,7 @@ public sealed class LibraryService
             return;
         }
 
+        _historyRevision++;
         var played = item.WithLastPlayed(DateTimeOffset.UtcNow);
         _recentItems.RemoveAll(existing =>
             MediaPath.Comparer.Equals(existing.Path, played.Path));
@@ -287,6 +320,7 @@ public sealed class LibraryService
     /// <summary>清空最近播放记录并删除记录文件。</summary>
     public void ClearRecent()
     {
+        _historyRevision++;
         _recentItems.Clear();
         DeleteRecentFile();
         RecentChanged?.Invoke(this, EventArgs.Empty);
@@ -320,13 +354,20 @@ public sealed class LibraryService
         }
 
         var children = directories.ToLookup(static path => Path.GetDirectoryName(path), MediaPath.Comparer);
-        VideoDirectoryNode BuildNode(string path) => new(
-            path,
-            children[path]
+        var nodes = new Dictionary<string, VideoDirectoryNode>(directories.Count, MediaPath.Comparer);
+        VideoDirectoryNode BuildNode(string path)
+        {
+            if (nodes.TryGetValue(path, out var node))
+            {
+                return node;
+            }
+
+            var subfolders = children[path]
                 .OrderBy(static child => Path.GetFileName(child), StringComparer.CurrentCultureIgnoreCase)
                 .Select(BuildNode)
-                .ToArray(),
-            byDirectory[path].ToArray());
+                .ToArray();
+            return nodes[path] = new VideoDirectoryNode(path, subfolders, byDirectory[path].ToArray());
+        }
 
         var videoRoots = roots.Where(Directory.Exists)
             .Select(static root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)))
@@ -336,7 +377,7 @@ public sealed class LibraryService
             .ToArray();
 
         return new LibrarySnapshot(items, musicItems, videoItems, BuildAlbums(musicItems),
-            BuildArtists(musicItems), videoFolders, videoRoots);
+            BuildArtists(musicItems), videoFolders, videoRoots) { Directories = nodes };
     }
 
     /// <summary>按专辑名与专辑艺术家聚合音频。</summary>
@@ -434,9 +475,9 @@ public sealed class LibraryService
                     {
                         pending.Push((entry.FullName, folder.Video));
                     }
-                    else if (MediaFileTypes.TryClassify(entry.FullName, out var kind))
+                    else if (entry is FileInfo file && MediaFileTypes.TryClassify(entry.FullName, out var kind))
                     {
-                        results.Add(new ScannedFile(entry.FullName, kind));
+                        results.Add(new ScannedFile(file, kind));
                     }
                 }
             }
@@ -450,23 +491,11 @@ public sealed class LibraryService
     }
 
     /// <summary>判断缓存条目是否仍与磁盘文件一致。</summary>
-    private static bool IsUnchanged(MediaItem cached, ScannedFile scanned)
-    {
-        try
-        {
-            var info = new FileInfo(scanned.Path);
-            return info.Exists
-                && cached.FileSize == info.Length
-                && cached.FileModifiedTicks == info.LastWriteTimeUtc.Ticks;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
+    private static bool IsUnchanged(MediaItem cached, FileInfo info) =>
+        info.Exists && cached.FileSize == info.Length && cached.FileModifiedTicks == info.LastWriteTimeUtc.Ticks;
 
-    /// <summary>读取资料库缓存；失败时返回空列表。</summary>
-    private List<MediaItem>? LoadCache()
+    /// <summary>读取资料库缓存；失败时返回 null。</summary>
+    private LibraryCacheDocument? LoadCache()
     {
         try
         {
@@ -477,8 +506,7 @@ public sealed class LibraryService
 
             using var json = File.OpenRead(_cacheFilePath);
             var document = JsonSerializer.Deserialize(json, LibraryJsonContext.Default.LibraryCacheDocument);
-            // v2 增加了流派字段；v3 增加了视频缩略图（旧缓存中的视频需要重新提取画面帧）。
-            return document is { Version: >= 3 } ? document.Items : null;
+            return document is { Version: >= 3 and <= CacheVersion } ? document : null;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -495,18 +523,12 @@ public sealed class LibraryService
             Directory.CreateDirectory(_settings.SettingsDirectory);
             var document = new LibraryCacheDocument
             {
-                // v3：视频条目在缺少内嵌封面时会生成画面缩略图。
-                Version = 3,
+                Version = CacheVersion,
                 SavedUtc = DateTimeOffset.UtcNow,
                 Items = [.. items],
             };
-            var temporaryPath = _cacheFilePath + ".tmp";
-            using (var stream = File.Create(temporaryPath))
-            {
-                JsonSerializer.Serialize(stream, document, LibraryJsonContext.Default.LibraryCacheDocument);
-            }
-
-            File.Move(temporaryPath, _cacheFilePath, overwrite: true);
+            AtomicFile.Write(_cacheFilePath, stream =>
+                JsonSerializer.Serialize(stream, document, LibraryJsonContext.Default.LibraryCacheDocument));
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -549,7 +571,8 @@ public sealed class LibraryService
         {
             Directory.CreateDirectory(_settings.SettingsDirectory);
             var document = new RecentDocument { Items = [.. _recentItems] };
-            WriteJsonAtomically(_recentFilePath, JsonSerializer.Serialize(document, LibraryJsonContext.Default.RecentDocument));
+            AtomicFile.Write(_recentFilePath, stream =>
+                JsonSerializer.Serialize(stream, document, LibraryJsonContext.Default.RecentDocument));
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -587,21 +610,17 @@ public sealed class LibraryService
             return;
         }
 
+        _historyRevision++;
         _recentItems.Clear();
         DeleteRecentFile();
         RecentChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>临时文件 + 原子替换，避免进程中断留下半写 JSON。</summary>
-    private static void WriteJsonAtomically(string path, string json)
-    {
-        var temporaryPath = path + ".tmp";
-        File.WriteAllText(temporaryPath, json);
-        File.Move(temporaryPath, path, overwrite: true);
-    }
-
     /// <summary>扫描到的文件及其推断类型。</summary>
-    private sealed record ScannedFile(string Path, MediaItemKind Kind);
+    private readonly record struct ScannedFile(FileInfo Info, MediaItemKind Kind)
+    {
+        public string Path => Info.FullName;
+    }
 
     /// <summary>一次目录枚举的结果：媒体文件与视频目录集合。</summary>
     private sealed record ScannedTree(List<ScannedFile> Files, HashSet<string> VideoDirectories);

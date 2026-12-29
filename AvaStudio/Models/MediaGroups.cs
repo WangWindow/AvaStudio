@@ -65,6 +65,9 @@ public sealed class VideoDirectoryNode
         Children = children;
         Videos = videos;
         TotalVideoCount = videos.Count + children.Sum(static child => child.TotalVideoCount);
+        LatestModifiedTicks = Math.Max(
+            videos.Count == 0 ? 0 : videos.Max(static video => video.FileModifiedTicks),
+            children.Count == 0 ? 0 : children.Max(static child => child.LatestModifiedTicks));
     }
 
     /// <summary>目录绝对路径。</summary>
@@ -95,6 +98,9 @@ public sealed class VideoDirectoryNode
 
     /// <summary>递归视频总数。</summary>
     public int TotalVideoCount { get; }
+
+    /// <summary>最近修改的视频时间，包括子目录。</summary>
+    public long LatestModifiedTicks { get; }
 
     /// <summary>目录项总数（直接视频 + 子目录）。</summary>
     public int ItemCount => Videos.Count + Children.Count;
@@ -160,6 +166,9 @@ public sealed class LibrarySnapshot(
     }
 
     internal MediaItem? Find(string path) => _byPath.GetValueOrDefault(path);
+
+    internal IReadOnlyDictionary<string, VideoDirectoryNode> Directories { get; init; } =
+        new Dictionary<string, VideoDirectoryNode>(MediaPath.Comparer);
 
     // 在后台生成一次，窗口调整、播放器状态变化和导航都可复用。
     internal MediaItem[] RecentlyAdded { get; } = items.OrderByDescending(item => item.AddedUtc).Take(30).ToArray();

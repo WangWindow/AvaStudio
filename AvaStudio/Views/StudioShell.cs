@@ -117,7 +117,7 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
 
     private async Task InitializeAsync()
     {
-        await _services.InitializeAsync();
+        await _services.InitializeAsync(_lifetime.Token);
         if (_closing)
         {
             return;
@@ -420,6 +420,13 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
         var order = Order;
         var descending = Descending;
         var search = Current == Page.Search ? _searchText : null;
+        // 文件夹及歌曲/视频数组在扫描时已按标题拼音排序。
+        if (search is null && order == MediaOrder.Title && !descending && source is MediaItem[] sorted)
+        {
+            _tracks = sorted;
+            return;
+        }
+
         var pending = _query = new CancellationTokenSource();
         var token = pending.Token;
         _querying = true;
