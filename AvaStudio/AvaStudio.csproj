@@ -24,6 +24,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AvaStudio.Tests" />
     <EmbeddedResource Include="Assets/Icon.png" />
     <EmbeddedResource Include="Views/*.css" />
   </ItemGroup>
