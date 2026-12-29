@@ -1,46 +1,31 @@
-using AvaStudio.Platform.Unsupported;
-#if WINDOWS
-using AvaStudio.Platform.Windows;
-#elif LINUX
-using AvaStudio.Platform.Linux;
-#endif
+using AwAUI.UI;
+using AvaStudio.Services.Settings;
 
 namespace AvaStudio.Platform;
 
-/// <summary>
-/// 按平台选择视频输出。Windows 与 Linux 的软件回退都使用 render API 把画面画进
-/// Avalonia 控件；Linux 默认使用 OpenGL 渲染以获得硬件加速。
-/// </summary>
 public static class VideoOutputFactory
 {
-    /// <param name="useGpuVideoRendering">
-    /// Windows 下为 true 时使用 OpenGL/ANGLE：支持 HDR 色调映射和 GPU 缩放，
-    /// 但 4K 视频私有内存明显更高。Linux 仍按原有环境变量选择 OpenGL。
-    /// </param>
-    /// <param name="useNativeVideoRendering">
-    /// Windows 下为 true 时使用原生子窗口 + libmpv <c>wid</c>，零拷贝、低 CPU/内存；
-    /// 播放页标题栏变为实体，Avalonia 控件不能覆盖视频。
-    /// </param>
-    public static IVideoOutput Create(
-        bool useGpuVideoRendering = false,
-        bool useNativeVideoRendering = false)
+    /// <summary>原生窗口必须在 UI 线程创建。拿不到有效句柄时退回 AwAUI 合成视频。</summary>
+    public static IVideoOutput Create(Window? window, AppSettingsService settings, Action<Action> post, Action outputChanged)
     {
+        var handle = window?.TryGetPlatformHandle();
 #if WINDOWS
-        // 原生零拷贝优先；否则软件 render API；GPU 模式用于 HDR/高画质。
-        if (useNativeVideoRendering)
+        if ((settings.UseGpuVideoRendering || settings.UseNativeVideoRendering)
+            && handle is { HandleDescriptor: "HWND", IsValid: true } hwnd
+            && Windows.WindowsNativeVideoOutput.TryCreate(hwnd.Handle, settings.UseGpuVideoRendering) is { } windows)
         {
-            return new WindowsNativeVideoOutput();
+            return windows;
         }
-
-        return useGpuVideoRendering ? new WindowsOpenGlVideoOutput() : new SoftwareVideoOutput();
 #elif LINUX
-        var software = string.Equals(
-            Environment.GetEnvironmentVariable("AVASTUDIO_LINUX_VIDEO"),
-            "software",
-            StringComparison.OrdinalIgnoreCase);
-        return software ? new SoftwareVideoOutput() : new LinuxOpenGlVideoOutput();
-#else
-        return new UnsupportedVideoOutput();
+        var mode = Environment.GetEnvironmentVariable("AVASTUDIO_LINUX_VIDEO");
+        var useNative = string.Equals(mode, "gpu", StringComparison.OrdinalIgnoreCase)
+            || (string.IsNullOrEmpty(mode) && Directory.Exists("/dev/dri"));
+        if (useNative && handle is { HandleDescriptor: "XID", IsValid: true } xid
+            && Linux.X11VideoOutput.TryCreate(xid, post, outputChanged) is { } linux)
+        {
+            return linux;
+        }
 #endif
+        return new SoftwareVideoOutput(post);
     }
 }

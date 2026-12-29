@@ -1,10 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Threading;
 using AvaStudio.Playback;
 using AvaStudio.Platform;
 using AvaStudio.Services.Library;
@@ -12,7 +8,6 @@ using AvaStudio.Services.MediaTransport;
 using AvaStudio.Services.Playback;
 using AvaStudio.Services.Playlists;
 using AvaStudio.Services.Settings;
-using AvaStudio.ViewModels.Services;
 
 namespace AvaStudio.Services;
 
@@ -22,17 +17,21 @@ namespace AvaStudio.Services;
 /// </summary>
 public sealed class AppServices : IAsyncDisposable
 {
+    private readonly Action<Action> _post;
+    private readonly Action _raise;
+    private readonly Action _quit;
     private bool _disposed;
 
-    public AppServices(DesktopService desktop, Func<IVideoOutput?> videoOutputAccessor)
+    public AppServices(AppSettingsService settings, Func<IVideoOutput?> output, Action<Action> post, Action raise, Action quit)
     {
-        Desktop = desktop;
-        Settings = new AppSettingsService();
+        _post = post;
+        _raise = raise;
+        _quit = quit;
+        Settings = settings;
         ArtworkStore = new ArtworkStore(Settings.SettingsDirectory);
-        ArtworkLoader = new ArtworkLoader();
         Library = new LibraryService(Settings, ArtworkStore, VideoThumbnailProviderFactory.Create());
         Playlists = new PlaylistStore(Settings);
-        Playback = new PlaybackCoordinator(Library, Settings, videoOutputAccessor);
+        Playback = new PlaybackCoordinator(Library, Settings, output, post);
         MediaTransport = MediaTransportServiceFactory.Create();
         MediaTransport.PlayRequested += OnMediaTransportPlayRequested;
         MediaTransport.PauseRequested += OnMediaTransportPauseRequested;
@@ -51,17 +50,11 @@ public sealed class AppServices : IAsyncDisposable
         Playback.StateChanged += OnPlaybackStateChanged;
     }
 
-    /// <summary>平台文件选择与系统外壳操作。</summary>
-    public DesktopService Desktop { get; }
-
     /// <summary>应用设置。</summary>
     public AppSettingsService Settings { get; }
 
     /// <summary>封面提取与缓存。</summary>
     public ArtworkStore ArtworkStore { get; }
-
-    /// <summary>界面封面解码器。</summary>
-    public ArtworkLoader ArtworkLoader { get; }
 
     /// <summary>资料库扫描与聚合。</summary>
     public LibraryService Library { get; }
@@ -78,11 +71,14 @@ public sealed class AppServices : IAsyncDisposable
     /// <summary>启动时读取缓存；有资料库位置时在后台刷新索引。</summary>
     public async Task InitializeAsync()
     {
-        // 系统媒体控制在 Avalonia 初始化完成后（UI 线程）注册，
-        // 这样 SMTC 会话与窗口生命周期一致；失败只降级，不影响应用启动。
-        await InitializeMediaTransportAsync().ConfigureAwait(true);
-
+        // 系统媒体服务（包括可能超时的会话总线）不阻塞资料库首屏。
+        _ = InitializeMediaTransportAsync();
         await Library.InitializeAsync().ConfigureAwait(true);
+        if (_disposed)
+        {
+            return;
+        }
+
         if (Settings.MusicFolders.Count > 0 || Settings.VideoFolders.Count > 0)
         {
             _ = Library.RefreshAsync();
@@ -98,6 +94,7 @@ public sealed class AppServices : IAsyncDisposable
         }
 
         _disposed = true;
+        Library.CancelScan();
 
         Playback.CurrentItemChanged -= OnPlaybackCurrentItemChanged;
         Playback.StateChanged -= OnPlaybackStateChanged;
@@ -137,6 +134,11 @@ public sealed class AppServices : IAsyncDisposable
         catch (Exception exception)
         {
             Debug.WriteLine($"[MediaTransport] 初始化系统媒体控制失败：{exception}");
+        }
+
+        if (_disposed)
+        {
+            return;
         }
 
         // 初始化完成前可能已经开始播放，补一次当前状态，保证浮出层信息完整。
@@ -188,10 +190,15 @@ public sealed class AppServices : IAsyncDisposable
     /// <summary>
     /// SMTC 回调可能来自 WinRT 线程，所有播放操作都切回 UI 线程执行。
     /// </summary>
-    private static void RunOnUiThread(Func<Task> operation)
+    private void RunOnUiThread(Func<Task> operation)
     {
-        Dispatcher.UIThread.Post(async () =>
+        _post(async () =>
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             try
             {
                 await operation().ConfigureAwait(true);
@@ -244,47 +251,9 @@ public sealed class AppServices : IAsyncDisposable
     private void OnMediaTransportStopRequested(object? sender, EventArgs e) =>
         RunOnUiThread(() => Playback.StopAsync());
 
-    /// <summary>系统“Raise”回调（MPRIS）：把主窗口带到前台。</summary>
-    private void OnMediaTransportRaiseRequested(object? sender, EventArgs e) =>
-        RunOnUiThread(() =>
-        {
-            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
-                && desktop.MainWindow is { } window)
-            {
-                if (!window.IsVisible)
-                {
-                    window.Show();
-                }
+    private void OnMediaTransportRaiseRequested(object? sender, EventArgs e) => _post(_raise);
 
-                if (window.WindowState == WindowState.Minimized)
-                {
-                    window.WindowState = WindowState.Normal;
-                }
-
-                window.Activate();
-            }
-
-            return Task.CompletedTask;
-        });
-
-    /// <summary>系统“退出”回调（MPRIS Quit）：关闭主窗口并走正常释放流程。</summary>
-    private void OnMediaTransportQuitRequested(object? sender, EventArgs e) =>
-        RunOnUiThread(() =>
-        {
-            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            {
-                if (desktop.MainWindow is { } window)
-                {
-                    window.Close();
-                }
-                else
-                {
-                    desktop.Shutdown();
-                }
-            }
-
-            return Task.CompletedTask;
-        });
+    private void OnMediaTransportQuitRequested(object? sender, EventArgs e) => _post(_quit);
 
     /// <summary>系统“跳转”回调；位置由 MPRIS/SMTC 换算成时间戳。</summary>
     private void OnMediaTransportSeekRequested(object? sender, TimeSpan position) =>

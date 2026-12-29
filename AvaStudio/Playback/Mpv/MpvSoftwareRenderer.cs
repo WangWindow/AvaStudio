@@ -7,7 +7,7 @@ namespace AvaStudio.Playback.Mpv;
 
 /// <summary>
 /// 拥有一个 libmpv 软件渲染上下文。调用方必须串行化 <see cref="Render"/>；
-/// 该方法预期在 UI 线程锁定 <see cref="Avalonia.Media.Imaging.WriteableBitmap"/> 后调用。
+/// 调用方必须在渲染期间持有有效的 BGRA 缓冲区。
 /// </summary>
 internal sealed class MpvSoftwareRenderer : IDisposable
 {
@@ -146,6 +146,25 @@ internal sealed class MpvSoftwareRenderer : IDisposable
         }
     }
 
+    public unsafe void SkipFrame()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            int skip = 1;
+            int block = 0;
+            var parameters = stackalloc MpvRenderParam[3];
+            parameters[0] = new MpvRenderParam { Type = LibMpvRender.ParamSkipRendering, Data = (IntPtr)(&skip) };
+            parameters[1] = new MpvRenderParam { Type = LibMpvRender.ParamBlockForTargetTime, Data = (IntPtr)(&block) };
+            parameters[2] = default;
+            LibMpvRender.mpv_render_context_render(_renderContext, (IntPtr)parameters);
+        }
+    }
+
     /// <summary>释放渲染上下文；必须在 mpv 核心销毁前调用。</summary>
     public void Dispose()
     {
@@ -204,12 +223,7 @@ internal sealed class MpvSoftwareRenderer : IDisposable
     /// <summary>转交帧通知；调用方负责切回 UI 线程。</summary>
     private void NotifyFrameAvailable()
     {
-        Action? frameAvailable;
-        lock (_gate)
-        {
-            frameAvailable = _frameAvailable;
-        }
-
-        frameAvailable?.Invoke();
+        // mpv 在取消注册时可能等待回调返回；回调绝不能争用 Dispose 持有的锁。
+        Volatile.Read(ref _frameAvailable)?.Invoke();
     }
 }

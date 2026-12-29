@@ -107,14 +107,14 @@ public sealed class AppSettingsService
     public bool RecordRecentPlayback { get; private set; } = DefaultRecordRecentPlayback;
 
     /// <summary>
-    /// 是否使用 ANGLE/OpenGL 视频渲染；开启后支持 HDR 色调映射和 GPU 缩放，
+    /// 是否使用 GPU 高质量视频渲染；开启后支持 HDR 色调映射和 GPU 缩放，
     /// 但 4K 视频的私有内存会明显上升。修改后下次启动生效。
     /// </summary>
     public bool UseGpuVideoRendering { get; private set; } = DefaultUseGpuVideoRendering;
 
     /// <summary>
     /// Windows 原生视频输出：libmpv 直接渲染到原生子窗口，零拷贝、低 CPU/内存；
-    /// 播放页标题栏会改为实体，不能用 Avalonia 控件覆盖视频。修改后下次启动生效。
+    /// 播放页标题栏会改为实体，不能用 AwAUI 控件覆盖视频。修改后下次启动生效。
     /// </summary>
     public bool UseNativeVideoRendering { get; private set; } = DefaultUseNativeVideoRendering;
 

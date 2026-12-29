@@ -132,15 +132,15 @@ public sealed class MpvRuntime : IAsyncDisposable
 
         if (videoOutput is INativeVideoOutput nativeOutput && nativeOutput.WindowId != 0)
         {
-            ConfigureNative(context, nativeOutput.WindowId);
+            ConfigureNative(context, nativeOutput);
         }
-        else if (videoOutput is IMpvRenderVideoOutput renderOutput)
+        else if (videoOutput is IMpvRenderVideoOutput render)
         {
             SetOption(context, "vo", "libmpv");
-
-            if (renderOutput.UsesOpenGl)
+            if (render.Accelerated)
             {
-                ConfigureGpuRender(context);
+                SetOption(context, "hwdec", "auto-safe");
+                ConfigureGpuQuality(context);
             }
             else
             {
@@ -195,7 +195,7 @@ public sealed class MpvRuntime : IAsyncDisposable
 
     /// <summary>
     /// 软件 render API 配置：需要 CPU 可读帧，使用 D3D11VA copy-back；
-    /// 缩放/抖动由 zimg 完成，输出 full-range RGB 与 Avalonia 位图对齐。
+    /// 缩放/抖动由 zimg 完成，输出 full-range RGB 与 AwAUI 位图对齐。
     /// </summary>
     private static void ConfigureSoftwareRender(IntPtr context)
     {
@@ -208,29 +208,17 @@ public sealed class MpvRuntime : IAsyncDisposable
         SetOption(context, "video-output-levels", "full");
     }
 
-    /// <summary>
-    /// Windows 原生窗口配置：libmpv 的 GPU/D3D11 输出直接渲染到 <c>wid</c>，
-    /// 视频帧不经过 Avalonia 纹理，走 D3D11VA 零拷贝硬件解码。
-    /// </summary>
-    private static void ConfigureNative(IntPtr context, long windowId)
+    /// <summary>让 mpv 自己管理交换链，直接画到 AwAUI 嵌入的 HWND 或 XID。</summary>
+    private static void ConfigureNative(IntPtr context, INativeVideoOutput output)
     {
         SetOption(context, "vo", "gpu");
         SetOption(context, "gpu-api", "d3d11");
         SetOption(context, "hwdec", "auto-safe");
-        SetOption(context, "wid", windowId.ToString(CultureInfo.InvariantCulture));
-        ConfigureGpuQuality(context);
-    }
-
-    /// <summary>
-    /// GPU/OpenGL 配置：对齐 mpv 的 high-quality profile（ewa_lanczossharp、
-    /// antiring、deband），并补上 8-bit FBO 的抖动与 HDR→SDR 色调映射。
-    /// </summary>
-    private static void ConfigureGpuRender(IntPtr context)
-    {
-        // Windows 的 ANGLE/OpenGL 与 D3D11VA copy-back 在 4K 下会掉帧，
-        // 保持软件解码；Linux 原生 GLX/EGL 可以走 VAAPI 零拷贝解码。
-        SetOption(context, "hwdec", OperatingSystem.IsLinux() ? "auto-safe" : "no");
-        ConfigureGpuQuality(context);
+        SetOption(context, "wid", output.WindowId.ToString(CultureInfo.InvariantCulture));
+        if (output.HighQuality)
+        {
+            ConfigureGpuQuality(context);
+        }
     }
 
     /// <summary>GPU 路径共用的高质量缩放、去色带、抖动和 HDR→SDR 设置。</summary>
@@ -255,7 +243,7 @@ public sealed class MpvRuntime : IAsyncDisposable
         SetOption(context, "error-diffusion", "sierra-lite");
         SetOption(context, "dither-depth", "8");
 
-        // Avalonia FBO 是 8-bit SDR，不做 HDR 直通；HDR 内容映射到 SDR。
+        // 使用 SDR 输出，HDR 内容映射到 SDR。
         SetOption(context, "tone-mapping", "bt.2390");
         SetOption(context, "hdr-compute-peak", "yes");
         SetOption(context, "hdr-peak-percentile", "99.995");

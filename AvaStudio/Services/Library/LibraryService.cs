@@ -229,22 +229,34 @@ public sealed class LibraryService
         return _snapshot.Find(path);
     }
 
-    /// <summary>
-    /// 为队列中临时加入的文件读取元数据；已缓存或已在资料库中的路径直接返回快照。
-    /// 文件不存在时返回仅含路径的回退条目，由播放层报告真实错误。
-    /// </summary>
-    public async Task<MediaItem> LoadItemAsync(string path, CancellationToken cancellationToken = default)
+    /// <summary>批量导入只投递一次后台工作，保持顺序，避免每个文件切回 UI。</summary>
+    public Task<MediaItem[]> LoadItemsAsync(string[] paths, CancellationToken token = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-
-        var cached = Find(path) ?? _recentItems.FirstOrDefault(item =>
-            MediaPath.Comparer.Equals(item.Path, path));
-        if (cached is not null)
+        var snapshot = Snapshot;
+        var recent = RecentItems.ToArray();
+        return Task.Run(() =>
         {
-            return cached;
-        }
-
-        return await Task.Run(() => _reader.Read(path), cancellationToken).ConfigureAwait(true);
+            var items = new MediaItem?[paths.Length];
+            Parallel.For(0, paths.Length, new ParallelOptions
+            {
+                MaxDegreeOfParallelism = MetadataParallelism,
+                CancellationToken = token,
+            }, index =>
+            {
+                try
+                {
+                    var path = paths[index];
+                    items[index] = snapshot.Find(path)
+                        ?? recent.FirstOrDefault(item => MediaPath.Comparer.Equals(item.Path, path))
+                        ?? _reader.Read(path);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // 文件在选择后可能已经失效。
+                }
+            });
+            return items.OfType<MediaItem>().ToArray();
+        }, token);
     }
 
     /// <summary>记录一次播放，并更新最近播放列表。</summary>

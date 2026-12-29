@@ -131,7 +131,7 @@ public sealed class VideoFolderGroup(string path, IReadOnlyList<MediaItem> items
 }
 
 /// <summary>
-/// 一次资料库扫描完成后的不可变视图。页面 ViewModel 只读取该快照，
+/// 一次资料库扫描完成后的不可变视图。资料库页面只读取该快照，
 /// 不直接接触扫描线程或文件系统。
 /// </summary>
 public sealed class LibrarySnapshot(
@@ -160,6 +160,9 @@ public sealed class LibrarySnapshot(
     }
 
     internal MediaItem? Find(string path) => _byPath.GetValueOrDefault(path);
+
+    // 在后台生成一次，窗口调整、播放器状态变化和导航都可复用。
+    internal MediaItem[] RecentlyAdded { get; } = items.OrderByDescending(item => item.AddedUtc).Take(30).ToArray();
 
     /// <summary>全部媒体条目。</summary>
     public IReadOnlyList<MediaItem> Items { get; } = items;

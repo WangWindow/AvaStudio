@@ -5,9 +5,9 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Avalonia;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Imaging;
 using AvaStudio.Playback.Mpv;
 using AvaStudio.Services.Library;
 
@@ -132,23 +132,14 @@ public sealed class LinuxVideoThumbnailProvider : IVideoThumbnailProvider
                 return null;
             }
 
-            using var bitmap = new WriteableBitmap(
-                new PixelSize(width, height),
-                new Vector(96, 96),
-                PixelFormat.Bgra8888,
-                AlphaFormat.Opaque);
-
-            using (var framebuffer = bitmap.Lock())
+            using var bitmap = new Bitmap(new PixelSize(width, height), PixelFormat.Bgra8888);
+            if (!renderer.Render(bitmap.Address, width, height, bitmap.RowBytes))
             {
-                if (!renderer.Render(framebuffer.Address, width, height, framebuffer.RowBytes))
-                {
-                    return null;
-                }
+                return null;
             }
 
-            using var stream = new MemoryStream();
-            bitmap.Save(stream, new PngBitmapEncoderOptions());
-            return stream.ToArray();
+            VideoBitmap.MakeOpaque(bitmap);
+            return PngCodec.Encode(bitmap);
         }
         finally
         {

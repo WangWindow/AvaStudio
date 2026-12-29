@@ -74,7 +74,7 @@ public sealed class MediaMetadataReader
 
         try
         {
-            using var tagFile = TagLib.File.Create(path);
+            using var tagFile = OpenTags(path);
             var tag = tagFile.Tag;
 
             title = Normalize(tag.Title) ?? string.Empty;
@@ -86,7 +86,7 @@ public sealed class MediaMetadataReader
                 ?? string.Empty;
             trackNumber = tag.Track == 0 ? null : tag.Track;
             year = tag.Year == 0 ? null : tag.Year;
-            duration = tagFile.Properties?.Duration ?? TimeSpan.Zero;
+            duration = AudioDuration.Read(tagFile, path);
 
             var picture = tag.Pictures
                 .Where(static item => item.Data is { Count: > 0 })
@@ -146,6 +146,21 @@ public sealed class MediaMetadataReader
         };
     }
 
+    // TagLib.File.Create 通过反射查找解析器，在 NativeAOT 发布时构造函数可能被裁剪。
+    // 显式引用所支持容器的解析器，保留每个格式实际用到的代码。
+    private static TagLib.File OpenTags(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".mp3" => new TagLib.Mpeg.AudioFile(path),
+        ".flac" => new TagLib.Flac.File(path),
+        ".wav" or ".avi" => new TagLib.Riff.File(path),
+        ".m4a" or ".mp4" or ".m4v" or ".mov" => new TagLib.Mpeg4.File(path),
+        ".aac" => new TagLib.Aac.File(path),
+        ".ogg" or ".opus" => new TagLib.Ogg.File(path),
+        ".wma" or ".wmv" => new TagLib.Asf.File(path),
+        ".mkv" or ".webm" => new TagLib.Matroska.File(path),
+        _ => throw new NotSupportedException("此容器只由播放器读取"),
+    };
+
     /// <summary>
     /// 从视频画面提取缩略图并交给 <see cref="ArtworkStore"/> 缓存。
     /// 平台没有实现、提取失败或保存失败时返回 null；缩略图属于可选内容，不向外抛异常。
@@ -182,7 +197,7 @@ public sealed class MediaMetadataReader
             var mediaDirectory = System.IO.Path.GetDirectoryName(mediaPath);
             var artworkDirectory = System.IO.Path.GetDirectoryName(artworkPath);
             return !string.IsNullOrWhiteSpace(mediaDirectory)
-                && string.Equals(mediaDirectory, artworkDirectory, StringComparison.OrdinalIgnoreCase);
+                && MediaPath.Comparer.Equals(mediaDirectory, artworkDirectory);
         }
         catch (ArgumentException)
         {
