@@ -35,11 +35,23 @@ jobs:
           -c Release -r ${{ matrix.rid }} --self-contained true
           -p:PublishAot=true -p:TrimmerSingleWarn=false
           -o artifacts/desktop
-      - name: Open and close the published Windows app
+      - name: Load the Windows playback runtime
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $app = Start-Process -FilePath ./artifacts/desktop/AvaStudio.Desktop.exe -PassThru
+          $bundle = Join-Path $env:RUNNER_TEMP 'libmpv-win-x64.zip'
+          Invoke-WebRequest -Uri 'https://github.com/WangWindow/libmpv-bundles/releases/download/v0.42.0/libmpv-win-x64.zip' -OutFile $bundle
+          if ((Get-FileHash $bundle -Algorithm SHA256).Hash -ne '759a4d5d77858786968ee1921f75b2e66a1ff923181085aeeb95bb9da410f101') {
+            throw "Unexpected libmpv bundle"
+          }
+          Expand-Archive -Path $bundle -DestinationPath ./artifacts/desktop/libmpv/win-x64
+      - name: Play a silent video and close the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $clip = (Resolve-Path ./AvaStudio.Tests/Fixtures/colors.mp4).Path
+          $history = Join-Path $env:LOCALAPPDATA 'AvaStudio/recent.json'
+          $app = Start-Process -FilePath ./artifacts/desktop/AvaStudio.Desktop.exe -ArgumentList ('"{0}"' -f $clip) -PassThru
           try {
             $timer = [Diagnostics.Stopwatch]::StartNew()
             while ($app.MainWindowHandle -eq 0 -and !$app.HasExited -and $timer.Elapsed.TotalSeconds -lt 30) {
@@ -49,6 +61,13 @@ jobs:
             if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "No visible player window" }
             if (!$app.WaitForInputIdle(15000)) { throw "Window did not become responsive" }
             Write-Host "Opened $($app.MainWindowTitle)"
+            while (!(Test-Path $history) -and !$app.HasExited -and $timer.Elapsed.TotalSeconds -lt 45) {
+              Start-Sleep -Milliseconds 200
+            }
+            if (!(Test-Path $history)) { throw "Playback did not start" }
+            $item = (Get-Content $history -Raw | ConvertFrom-Json).Items[0]
+            if ($item.Path -ne $clip -or $item.Duration -ne '00:00:06') { throw "Unexpected playback metadata" }
+            Write-Host "Playing $($item.Title), duration $($item.Duration)"
             if (!$app.CloseMainWindow() -or !$app.WaitForExit(20000)) { throw "Window did not close" }
             if ($app.ExitCode -ne 0) { throw "Unexpected exit code $($app.ExitCode)" }
           } finally {
