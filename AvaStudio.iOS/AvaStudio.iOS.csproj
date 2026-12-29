@@ -2,15 +2,15 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0-ios</TargetFramework>
-    <SupportedOSPlatformVersion>13.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia.iOS" />
+    <PackageReference Include="AwAUI.iOS.App" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\AvaStudio\AvaStudio.csproj" />
+    <ProjectReference Include="..\AvaStudio\AvaStudio.csproj" AdditionalProperties="AvaStudioPlatform=Portable" />
   </ItemGroup>
 </Project>

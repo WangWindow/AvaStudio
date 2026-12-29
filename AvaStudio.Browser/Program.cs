@@ -1,15 +1,11 @@
-﻿using System.Runtime.Versioning;
 using System.Threading.Tasks;
-using Avalonia;
-using Avalonia.Browser;
-using AvaStudio;
+using AwAUI.Browser;
+using AvaStudio.Services.Settings;
 
-internal sealed partial class Program
+namespace AvaStudio.Browser;
+
+public static class Program
 {
-    private static Task Main(string[] args) => BuildAvaloniaApp()
-            .WithInterFont()
-            .StartBrowserAppAsync("out");
-
-    public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>();
+    public static Task<int> Main(string[] args) =>
+        BrowserAppBuilder.Create().RunApplicationAsync(new App(new AppSettingsService(), []), args);
 }

@@ -6,11 +6,13 @@
   <ItemGroup>
     <PackageVersion Include="AwAUI" Version="0.3.32" />
     <PackageVersion Include="AwAUI.Desktop.App" Version="0.3.32" />
+    <PackageVersion Include="AwAUI.Android.App" Version="0.3.32" />
+    <PackageVersion Include="AwAUI.Browser.App" Version="0.3.32" />
+    <PackageVersion Include="AwAUI.iOS.App" Version="0.3.32" />
     <PackageVersion Include="AwAUI.Icons.Lucide" Version="0.3.32" />
     <PackageVersion Include="TagLibSharp" Version="2.3.0" />
     <PackageVersion Include="TinyPinyin" Version="1.1.0" />
     <PackageVersion Include="Tmds.DBus.Protocol" Version="0.95.2" />
-    <PackageVersion Include="Xamarin.AndroidX.Core.SplashScreen" Version="1.2.0.3" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.1" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
