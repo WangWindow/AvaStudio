@@ -1,4 +1,3 @@
-using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -6,7 +5,7 @@ namespace AvaStudio.Playback.Mpv;
 
 /// <summary>
 /// 视频输出使用的最小 libmpv render API 封装。软件渲染上下文把画面写入调用方提供的
-/// BGRA 缓冲区，OpenGL 后端直接绘制到 Avalonia 的离屏 FBO。
+/// BGRA 缓冲区，OpenGL 后端直接绘制到 窗口帧缓冲区。
 /// </summary>
 internal static partial class LibMpvRender
 {
@@ -17,9 +16,8 @@ internal static partial class LibMpvRender
     internal const int ParamOpenGlFbo = 3;
     internal const int ParamFlipY = 4;
     internal const int ParamX11Display = 8;
-    internal const int ParamWlDisplay = 9;
-    internal const int ParamAdvancedControl = 10;
     internal const int ParamBlockForTargetTime = 12;
+    internal const int ParamSkipRendering = 13;
     internal const int ParamSwSize = 17;
     internal const int ParamSwFormat = 18;
     internal const int ParamSwStride = 19;
@@ -28,7 +26,7 @@ internal static partial class LibMpvRender
     internal const string ApiTypeOpenGl = "opengl";
     internal const string ApiTypeSoftware = "sw";
 
-    // Avalonia 的 Bgra8888 与 bgr0 的字节顺序一致；第 4 字节是无用数据，使用不透明 Alpha。
+    // AwAUI 的 Bgra8888 与 bgr0 的字节顺序一致；第 4 字节是无用数据，使用不透明 Alpha。
     internal const string SoftwareFormatBgr0 = "bgr0";
 
     [LibraryImport(LibMpv.LibraryName)]

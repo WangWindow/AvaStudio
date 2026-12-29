@@ -64,6 +64,10 @@ public sealed class VideoDirectoryNode
         Path = path;
         Children = children;
         Videos = videos;
+        TotalVideoCount = videos.Count + children.Sum(static child => child.TotalVideoCount);
+        LatestModifiedTicks = Math.Max(
+            videos.Count == 0 ? 0 : videos.Max(static video => video.FileModifiedTicks),
+            children.Count == 0 ? 0 : children.Max(static child => child.LatestModifiedTicks));
     }
 
     /// <summary>目录绝对路径。</summary>
@@ -93,7 +97,10 @@ public sealed class VideoDirectoryNode
     public int VideoCount => Videos.Count;
 
     /// <summary>递归视频总数。</summary>
-    public int TotalVideoCount => Videos.Count + Children.Sum(static child => child.TotalVideoCount);
+    public int TotalVideoCount { get; }
+
+    /// <summary>最近修改的视频时间，包括子目录。</summary>
+    public long LatestModifiedTicks { get; }
 
     /// <summary>目录项总数（直接视频 + 子目录）。</summary>
     public int ItemCount => Videos.Count + Children.Count;
@@ -130,7 +137,7 @@ public sealed class VideoFolderGroup(string path, IReadOnlyList<MediaItem> items
 }
 
 /// <summary>
-/// 一次资料库扫描完成后的不可变视图。页面 ViewModel 只读取该快照，
+/// 一次资料库扫描完成后的不可变视图。资料库页面只读取该快照，
 /// 不直接接触扫描线程或文件系统。
 /// </summary>
 public sealed class LibrarySnapshot(
@@ -144,6 +151,27 @@ public sealed class LibrarySnapshot(
 {
     /// <summary>空资料库快照。</summary>
     public static LibrarySnapshot Empty { get; } = new([], [], [], [], [], [], []);
+
+    private readonly Dictionary<string, MediaItem> _byPath = Index(items);
+
+    private static Dictionary<string, MediaItem> Index(IReadOnlyList<MediaItem> items)
+    {
+        var result = new Dictionary<string, MediaItem>(items.Count, MediaPath.Comparer);
+        foreach (var item in items)
+        {
+            result.TryAdd(item.Path, item);
+        }
+
+        return result;
+    }
+
+    internal MediaItem? Find(string path) => _byPath.GetValueOrDefault(path);
+
+    internal IReadOnlyDictionary<string, VideoDirectoryNode> Directories { get; init; } =
+        new Dictionary<string, VideoDirectoryNode>(MediaPath.Comparer);
+
+    // 在后台生成一次，窗口调整、播放器状态变化和导航都可复用。
+    internal MediaItem[] RecentlyAdded { get; } = items.OrderByDescending(item => item.AddedUtc).Take(30).ToArray();
 
     /// <summary>全部媒体条目。</summary>
     public IReadOnlyList<MediaItem> Items { get; } = items;

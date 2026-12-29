@@ -1,14 +1,10 @@
-using UIKit;
+using AwAUI.iOS;
+using AvaStudio.Services.Settings;
 
 namespace AvaStudio.iOS;
 
-public class Application
+public static class Program
 {
-    // This is the main entry point of the application.
-    static void Main(string[] args)
-    {
-        // if you want to use a different Application Delegate class from "AppDelegate"
-        // you can specify it here.
-        UIApplication.Main(args, null, typeof(AppDelegate));
-    }
+    public static void Main(string[] args) =>
+        IosAppBuilder.Create().RunApplication(_ => new App(new AppSettingsService(), []), args);
 }

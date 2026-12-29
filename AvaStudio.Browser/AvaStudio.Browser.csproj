@@ -3,18 +3,16 @@
     <TargetFramework>net11.0-browser</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
-    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+    <OutputType>Exe</OutputType>
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia.Browser" />
+    <PackageReference Include="AwAUI.Browser.App" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\AvaStudio\AvaStudio.csproj" />
+    <ProjectReference Include="..\AvaStudio\AvaStudio.csproj" AdditionalProperties="AvaStudioPlatform=Portable" />
   </ItemGroup>
 
-  <ItemGroup>
-    <StaticWebAssetFingerprintPattern Include="JS" Pattern="*.js" Expression="#[.{fingerprint}]!" />
-  </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
-using System;
+using AvaStudio.Helpers;
+using AvaStudio.Models;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -47,9 +47,9 @@ public sealed class AppSettingsService
 
     private readonly string _settingsFilePath;
 
-    public AppSettingsService()
+    public AppSettingsService(string? settingsDirectory = null)
     {
-        SettingsDirectory = Path.Combine(
+        SettingsDirectory = settingsDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             SettingsFolderName);
         _settingsFilePath = Path.Combine(SettingsDirectory, SettingsFileName);
@@ -106,14 +106,14 @@ public sealed class AppSettingsService
     public bool RecordRecentPlayback { get; private set; } = DefaultRecordRecentPlayback;
 
     /// <summary>
-    /// 是否使用 ANGLE/OpenGL 视频渲染；开启后支持 HDR 色调映射和 GPU 缩放，
+    /// 是否使用 GPU 高质量视频渲染；开启后支持 HDR 色调映射和 GPU 缩放，
     /// 但 4K 视频的私有内存会明显上升。修改后下次启动生效。
     /// </summary>
     public bool UseGpuVideoRendering { get; private set; } = DefaultUseGpuVideoRendering;
 
     /// <summary>
     /// Windows 原生视频输出：libmpv 直接渲染到原生子窗口，零拷贝、低 CPU/内存；
-    /// 播放页标题栏会改为实体，不能用 Avalonia 控件覆盖视频。修改后下次启动生效。
+    /// 播放页标题栏会改为实体，不能用 AwAUI 控件覆盖视频。修改后下次启动生效。
     /// </summary>
     public bool UseNativeVideoRendering { get; private set; } = DefaultUseNativeVideoRendering;
 
@@ -255,7 +255,7 @@ public sealed class AppSettingsService
             return SettingsAddResult.InvalidPath;
         }
 
-        if (target.Any(existing => string.Equals(existing, normalized, StringComparison.OrdinalIgnoreCase)))
+        if (target.Any(existing => MediaPath.Comparer.Equals(existing, normalized)))
         {
             return SettingsAddResult.Duplicate;
         }
@@ -276,7 +276,7 @@ public sealed class AppSettingsService
     {
         var normalized = NormalizePath(path);
         var existing = target.FirstOrDefault(item =>
-            string.Equals(item, normalized, StringComparison.OrdinalIgnoreCase));
+            MediaPath.Comparer.Equals(item, normalized));
         if (existing is null)
         {
             return false;
@@ -360,10 +360,8 @@ public sealed class AppSettingsService
                 UseGpuVideoRendering = UseGpuVideoRendering,
                 UseNativeVideoRendering = UseNativeVideoRendering,
             };
-            var json = JsonSerializer.Serialize(document, AppSettingsJsonContext.Default.AppSettingsDocument);
-            var temporaryPath = _settingsFilePath + ".tmp";
-            File.WriteAllText(temporaryPath, json);
-            File.Move(temporaryPath, _settingsFilePath, overwrite: true);
+            AtomicFile.Write(_settingsFilePath, stream =>
+                JsonSerializer.Serialize(stream, document, AppSettingsJsonContext.Default.AppSettingsDocument));
             return true;
         }
         catch (Exception exception) when (
@@ -390,7 +388,7 @@ public sealed class AppSettingsService
                 continue;
             }
 
-            if (!target.Any(existing => string.Equals(existing, normalized, StringComparison.OrdinalIgnoreCase)))
+            if (!target.Any(existing => MediaPath.Comparer.Equals(existing, normalized)))
             {
                 target.Add(normalized);
             }

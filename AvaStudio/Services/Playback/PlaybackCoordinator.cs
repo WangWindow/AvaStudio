@@ -1,11 +1,8 @@
-using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Avalonia.Threading;
 using AvaStudio.Models;
 using AvaStudio.Playback;
 using AvaStudio.Playback.Mpv;
@@ -38,18 +35,17 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>上一首时回到开头的判定阈值。</summary>
     private static readonly TimeSpan PreviousRestartThreshold = TimeSpan.FromSeconds(3);
 
-    /// <summary>等待原生视频窗口创建的默认超时。</summary>
-    private static readonly TimeSpan VideoSurfaceWaitTimeout = TimeSpan.FromSeconds(2);
-
     private readonly LibraryService _library;
     private readonly AppSettingsService _settings;
     private readonly Func<IVideoOutput?> _videoOutputAccessor;
     private readonly SemaphoreSlim _sessionGate = new(1, 1);
     private readonly Random _random = new();
-    private readonly DispatcherTimer _volumeSaveTimer;
+    private readonly Timer _volumeSaveTimer;
+    private readonly Action<Action> _post;
+    private readonly CancellationTokenSource _lifetime = new();
 
     private MpvSession? _session;
-    private MpvRuntime? _runtime;
+    private long _lastPlayedGeneration = -1;
     private bool _disposed;
     private bool _autoAdvancePending;
     private MediaItem? _currentItem;
@@ -63,8 +59,11 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     public PlaybackCoordinator(
         LibraryService library,
         AppSettingsService settings,
-        Func<IVideoOutput?> videoOutputAccessor)
+        Func<IVideoOutput?> videoOutputAccessor,
+        Action<Action>? post = null)
     {
+        var context = SynchronizationContext.Current ?? new SynchronizationContext();
+        _post = post ?? (action => context.Post(_ => action(), null));
         _library = library;
         _settings = settings;
         _videoOutputAccessor = videoOutputAccessor;
@@ -72,12 +71,19 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         _isMuted = settings.IsMuted;
 
         // 拖动音量滑块时只更新引擎；停止拖动 500ms 后再写设置文件，避免频繁写盘。
-        _volumeSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _volumeSaveTimer.Tick += OnVolumeSaveTimerTick;
+        _volumeSaveTimer = new Timer(_ => _post(() =>
+        {
+            if (!_disposed)
+            {
+                _settings.SetVolume(_volume);
+            }
+        }));
     }
 
     /// <summary>当前运行时队列。</summary>
-    public ObservableCollection<MediaItem> Queue { get; } = [];
+    public ObservableCollection<MediaItem> Queue => _queue;
+
+    private readonly PlaybackQueue _queue = [];
 
     /// <summary>当前播放条目；没有媒体时为 null。</summary>
     public MediaItem? CurrentItem => _currentItem;
@@ -87,6 +93,9 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
     /// <summary>当前引擎快照。</summary>
     public PlaybackSnapshot Snapshot => _snapshot;
+
+    /// <summary>当前媒体的打开或播放错误，回收空闲会话后仍可重试。</summary>
+    public string? PlaybackError { get; private set; }
 
     /// <summary>是否随机播放。</summary>
     public bool IsShuffle => _shuffle;
@@ -146,20 +155,42 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>播放队列中当前条目；用于播放/暂停按钮与自动续播。</summary>
     public async Task PlayCurrentAsync(CancellationToken cancellationToken = default)
     {
-        if (_currentItem is null)
+        var item = _currentItem;
+        if (item is null)
         {
             return;
         }
 
         try
         {
+            if (PlaybackError is not null)
+            {
+                var refreshed = await _library.ReloadItemAsync(item, cancellationToken).ConfigureAwait(true);
+                if (_disposed || !ReferenceEquals(item, _currentItem))
+                {
+                    return;
+                }
+
+                item = refreshed;
+                _queue[_currentIndex] = item;
+                SetCurrentIndex(_currentIndex);
+            }
+
             var session = await EnsureSessionAsync(cancellationToken).ConfigureAwait(true);
-            _library.MarkPlayed(_currentItem);
-            await session.OpenAsync(new LocalMediaSource(_currentItem.Path), cancellationToken).ConfigureAwait(true);
+            if (_disposed || !ReferenceEquals(_currentItem, item))
+            {
+                return;
+            }
+
+            await session.OpenAsync(new LocalMediaSource(item.Path), cancellationToken).ConfigureAwait(true);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            ReportStatus($"无法播放“{_currentItem.DisplayTitle}”：{exception.Message}");
+            if (!_disposed && ReferenceEquals(item, _currentItem))
+            {
+                PlaybackError = exception.Message;
+                ReportStatus(PlaybackError);
+            }
         }
     }
 
@@ -180,7 +211,8 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         try
         {
             // 队列首次加入条目时当前项已存在但引擎尚未加载；此时按播放应打开当前文件。
-            if (_snapshot.Source is null || _snapshot.Phase == PlaybackPhase.Idle)
+            if (PlaybackError is not null || _snapshot.Phase == PlaybackPhase.Idle ||
+                !MediaPath.Comparer.Equals(_snapshot.Source?.Path, _currentItem.Path))
             {
                 await PlayCurrentAsync(cancellationToken).ConfigureAwait(true);
                 return;
@@ -276,8 +308,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     public async Task SetVolumeAsync(double volume, CancellationToken cancellationToken = default)
     {
         _volume = Math.Clamp(volume, 0, 100);
-        _volumeSaveTimer.Stop();
-        _volumeSaveTimer.Start();
+        _volumeSaveTimer.Change(500, Timeout.Infinite);
         if (_session is not null)
         {
             try
@@ -359,21 +390,10 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>向队列追加条目，跳过已存在的路径。</summary>
     public int AddToQueue(IEnumerable<MediaItem> items)
     {
-        var added = 0;
-        foreach (var item in items)
-        {
-            if (IndexOf(item) >= 0)
-            {
-                continue;
-            }
-
-            Queue.Add(item);
-            added++;
-        }
-
+        var added = _queue.AddRange(items);
         if (_currentIndex < 0 && Queue.Count > 0)
         {
-            SetCurrentIndex(0, notifyItemChanged: false);
+            SetCurrentIndex(0);
         }
 
         if (added > 0)
@@ -405,7 +425,10 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             else
             {
                 SetCurrentIndex(Math.Min(index, Queue.Count - 1));
-                _ = PlayCurrentAsync();
+                if (Snapshot.Source is not null)
+                {
+                    _ = PlayCurrentAsync();
+                }
             }
         }
         else if (index < _currentIndex)
@@ -415,6 +438,32 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
         StateChanged?.Invoke(this, EventArgs.Empty);
         return true;
+    }
+
+    /// <summary>批量移除只替换一次队列，避免连跳多首或在移除过程中意外播放。</summary>
+    public async Task RemoveSelectedAsync(IReadOnlySet<string> selected)
+    {
+        if (_currentItem is null || selected.Count == 0)
+        {
+            return;
+        }
+
+        var retained = Queue.Where(item => !selected.Contains(item.Path)).ToArray();
+        if (retained.Length == 0)
+        {
+            await ClearQueueAsync().ConfigureAwait(true);
+            return;
+        }
+
+        var removedCurrent = selected.Contains(_currentItem.Path);
+        var successor = Queue.Skip(_currentIndex).FirstOrDefault(item => !selected.Contains(item.Path));
+        ReplaceQueue(retained, successor ?? retained[^1]);
+        if (removedCurrent && Snapshot.Source is not null)
+        {
+            await PlayCurrentAsync().ConfigureAwait(true);
+        }
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>清空队列并停止当前播放。</summary>
@@ -443,12 +492,22 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// </summary>
     public void ScheduleIdleTrim()
     {
-        _ = Task.Run(
-            async () =>
-            {
-                await Task.Delay(1500).ConfigureAwait(false);
-                await TrimIdleSessionAsync().ConfigureAwait(false);
-            });
+        if (!_disposed)
+        {
+            _ = TrimAfterDelayAsync(_lifetime.Token);
+        }
+    }
+
+    private async Task TrimAfterDelayAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(1500, token).ConfigureAwait(true);
+            await TrimIdleSessionAsync().ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
     }
 
     /// <summary>在播放未继续时释放会话；与 EnsureSession 共用会话锁。</summary>
@@ -459,10 +518,10 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             return;
         }
 
-        await _sessionGate.WaitAsync().ConfigureAwait(false);
+        await _sessionGate.WaitAsync().ConfigureAwait(true);
         try
         {
-            if (_session is null || _runtime is null)
+            if (_session is null)
             {
                 return;
             }
@@ -474,42 +533,20 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
                 return;
             }
 
-            var session = _session;
-            var runtime = _runtime;
-            _session = null;
-            _runtime = null;
-            session.SnapshotChanged -= OnSnapshotChanged;
-
             try
             {
-                await session.CloseAsync().ConfigureAwait(false);
+                await CloseSessionAsync().ConfigureAwait(true);
             }
             catch (Exception exception)
             {
                 Debug.WriteLine($"[Playback] 关闭空闲播放会话失败：{exception.Message}");
             }
 
-            try
-            {
-                await runtime.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                Debug.WriteLine($"[Playback] 释放空闲播放引擎失败：{exception.Message}");
-            }
-
             // 会话已销毁，保留 CurrentItem 但把引擎快照恢复为空闲；
             // 下次按播放时 TogglePlayPause 会走 PlayCurrent 重新加载文件。
             _snapshot = PlaybackSnapshot.Initial;
-            Dispatcher.UIThread.Post(
-                () => StateChanged?.Invoke(this, EventArgs.Empty),
-                DispatcherPriority.Background);
-
-            var output = _videoOutputAccessor();
-            if (output is not null)
-            {
-                Dispatcher.UIThread.Post(output.ReleaseFrame, DispatcherPriority.Background);
-            }
+            _videoOutputAccessor()?.ReleaseFrame();
+            StateChanged?.Invoke(this, EventArgs.Empty);
         }
         finally
         {
@@ -542,7 +579,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     {
         for (var index = 0; index < Queue.Count; index++)
         {
-            if (string.Equals(Queue[index].Path, item.Path, StringComparison.OrdinalIgnoreCase))
+            if (MediaPath.Comparer.Equals(Queue[index].Path, item.Path))
             {
                 return index;
             }
@@ -560,80 +597,80 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         }
 
         _disposed = true;
-        _volumeSaveTimer.Stop();
+        _lifetime.Cancel();
+        _volumeSaveTimer.Dispose();
         _settings.SetVolume(_volume);
-        if (_session is not null)
+        await _sessionGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            _session.SnapshotChanged -= OnSnapshotChanged;
-            await _session.CloseAsync().ConfigureAwait(false);
-            _session = null;
+            await CloseSessionAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _sessionGate.Release();
+            _lifetime.Dispose();
+        }
+    }
+
+    // 调用者持有 _sessionGate。MpvSession 负责先停止事件线程，再释放其独占的运行时。
+    private async Task CloseSessionAsync()
+    {
+        if (_session is not { } session)
+        {
+            return;
         }
 
-        if (_runtime is not null)
-        {
-            await _runtime.DisposeAsync().ConfigureAwait(false);
-            _runtime = null;
-        }
-
-        _sessionGate.Dispose();
+        _session = null;
+        session.SnapshotChanged -= OnSnapshotChanged;
+        await session.CloseAsync().ConfigureAwait(false);
     }
 
     /// <summary>确保播放会话已创建；libmpv 缺失或初始化失败时抛出带中文说明的异常。</summary>
     private async Task<MpvSession> EnsureSessionAsync(CancellationToken cancellationToken)
     {
-        if (_session is not null)
-        {
-            return _session;
-        }
-
+        ThrowIfDisposed();
         await _sessionGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        MpvRuntime? runtime = null;
         try
         {
+            ThrowIfDisposed();
             if (_session is not null)
             {
                 return _session;
             }
 
             var output = _videoOutputAccessor();
-            if (output is INativeVideoOutput { IsAvailable: false } nativeOutput)
-            {
-                // 原生视频表面可能刚加入可视树，等待它的 HWND 创建后再初始化 mpv。
-                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                void OnHandleCreated(object? sender, EventArgs e) => completion.TrySetResult();
-                nativeOutput.HandleCreated += OnHandleCreated;
-                try
-                {
-                    await Task.WhenAny(completion.Task, Task.Delay(VideoSurfaceWaitTimeout, cancellationToken))
-                        .ConfigureAwait(true);
-                }
-                finally
-                {
-                    nativeOutput.HandleCreated -= OnHandleCreated;
-                }
-            }
-
-            _runtime = await Task.Run(() => MpvRuntime.Create(output), cancellationToken).ConfigureAwait(true);
-            var session = new MpvSession(
-                _runtime,
-                action => Dispatcher.UIThread.Post(action));
-            session.SnapshotChanged += OnSnapshotChanged;
+            runtime = await Task.Run(() => MpvRuntime.Create(output), cancellationToken).ConfigureAwait(true);
+            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfDisposed();
+            var session = new MpvSession(runtime, _post);
             _session = session;
+            _lastPlayedGeneration = -1;
+            session.SnapshotChanged += OnSnapshotChanged;
             await session.SetVolumeAsync(_volume, cancellationToken).ConfigureAwait(true);
             await session.SetMutedAsync(_isMuted, cancellationToken).ConfigureAwait(true);
             return session;
         }
         catch (Exception exception)
         {
-            if (_runtime is not null)
+            if (_session is not null)
             {
-                await _runtime.DisposeAsync().ConfigureAwait(false);
-                _runtime = null;
+                await CloseSessionAsync().ConfigureAwait(false);
+            }
+            else if (runtime is not null)
+            {
+                await runtime.DisposeAsync().ConfigureAwait(false);
             }
 
-            _session = null;
-            throw new InvalidOperationException(
-                $"无法加载 libmpv 播放引擎：{exception.Message}。请确认 libmpv 原生库已放在应用目录下。",
-                exception);
+            if (exception is OperationCanceledException or ObjectDisposedException)
+            {
+                throw;
+            }
+
+            var message = exception is FileNotFoundException or DllNotFoundException or BadImageFormatException
+                ? "无法加载 libmpv。请检查应用目录下的 libmpv 文件夹和系统依赖。"
+                : $"无法初始化播放引擎。{exception.Message}";
+            throw new InvalidOperationException(message, exception);
         }
         finally
         {
@@ -644,34 +681,19 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>把外部提供的集合替换为运行时队列，并定位当前条目。</summary>
     private void ReplaceQueue(IReadOnlyList<MediaItem> context, MediaItem current)
     {
-        Queue.Clear();
-        foreach (var item in context)
-        {
-            if (IndexOf(item) < 0)
-            {
-                Queue.Add(item);
-            }
-        }
-
-        var index = IndexOf(current);
-        if (index < 0)
-        {
-            Queue.Add(current);
-            index = Queue.Count - 1;
-        }
-
-        SetCurrentIndex(index);
+        SetCurrentIndex(_queue.Replace(context, current));
     }
 
     /// <summary>更新当前索引并通知界面。</summary>
-    private void SetCurrentIndex(int index, bool notifyItemChanged = true)
+    private void SetCurrentIndex(int index)
     {
         _currentIndex = index;
         var item = index >= 0 && index < Queue.Count ? Queue[index] : null;
         var changed = !ReferenceEquals(_currentItem, item);
         _currentItem = item;
-        if (changed && notifyItemChanged)
+        if (changed)
         {
+            PlaybackError = null;
             CurrentItemChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -716,14 +738,43 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>处理引擎快照；该回调已经被调度到 UI 线程。</summary>
     private void OnSnapshotChanged(object? sender, PlaybackSnapshotChangedEventArgs e)
     {
+        if (_disposed || !ReferenceEquals(sender, _session))
+        {
+            return;
+        }
+
+        var previous = _snapshot.Phase;
         _snapshot = e.Snapshot;
+        if (_snapshot.Phase is PlaybackPhase.Opening or PlaybackPhase.Playing)
+        {
+            PlaybackError = null;
+        }
+
+        // 只在文件真正开始播放后写入一次历史。加载失败、暂停后继续或已切走的文件都不应重复写盘。
+        if (_snapshot.Phase == PlaybackPhase.Playing && _snapshot.Generation != _lastPlayedGeneration
+            && _currentItem is { } item && MediaPath.Comparer.Equals(_snapshot.Source?.Path, item.Path))
+        {
+            _lastPlayedGeneration = _snapshot.Generation;
+            _library.MarkPlayed(item);
+        }
+
+        if (previous != _snapshot.Phase && _snapshot.Phase is PlaybackPhase.Ended or PlaybackPhase.Stopped or PlaybackPhase.Failed)
+        {
+            ScheduleIdleTrim();
+        }
+
         StateChanged?.Invoke(this, EventArgs.Empty);
 
-        if (_snapshot.Phase == PlaybackPhase.Failed && _snapshot.Failure is { } failure)
+        if (previous != PlaybackPhase.Failed && _snapshot.Phase == PlaybackPhase.Failed &&
+            _snapshot.Failure is { } failure && _currentItem is not null &&
+            MediaPath.Comparer.Equals(_snapshot.Source?.Path, _currentItem.Path))
         {
-            ReportStatus($"播放失败：{failure.Message}");
+            PlaybackError = failure.Message.Equals("unrecognized file format", StringComparison.OrdinalIgnoreCase)
+                ? "无法识别文件格式，请检查文件是否完整或尝试其他媒体。"
+                : failure.Message;
+            ReportStatus(PlaybackError);
         }
-        else if (_snapshot.Phase == PlaybackPhase.Ended && !_autoAdvancePending)
+        else if (previous != PlaybackPhase.Ended && _snapshot.Phase == PlaybackPhase.Ended && !_autoAdvancePending)
         {
             _autoAdvancePending = true;
             _ = AdvanceAfterEndedAsync();
@@ -738,7 +789,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             await Task.Yield();
 
             // 关闭“自动播放下一项”后停在当前条目；单曲循环仍是显式循环模式，继续工作。
-            if (!_settings.AutoAdvance && _repeatMode != RepeatMode.One)
+            if (_disposed || _snapshot.Phase != PlaybackPhase.Ended || (!_settings.AutoAdvance && _repeatMode != RepeatMode.One))
             {
                 return;
             }
@@ -749,13 +800,6 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         {
             _autoAdvancePending = false;
         }
-    }
-
-    /// <summary>音量滑块停止变化后写盘。</summary>
-    private void OnVolumeSaveTimerTick(object? sender, EventArgs e)
-    {
-        _volumeSaveTimer.Stop();
-        _settings.SetVolume(_volume);
     }
 
     /// <summary>向界面报告可展示的状态。</summary>

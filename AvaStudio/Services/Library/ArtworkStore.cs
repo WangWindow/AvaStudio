@@ -1,4 +1,4 @@
-using System;
+using AvaStudio.Helpers;
 using System.IO;
 using System.Security.Cryptography;
 
@@ -13,8 +13,8 @@ public sealed class ArtworkStore
     /// <summary>封面缓存目录名。</summary>
     private const string ArtworkFolderName = "artwork";
 
-    /// <summary>内容哈希截断长度；32 位十六进制足以避免本地冲突。</summary>
-    private const int HashHexLength = 32;
+    // 同一张封面可能来自整张专辑。固定一小组锁，不随资料库大小增长。
+    private static readonly Lock[] SaveLocks = Enumerable.Range(0, 16).Select(_ => new Lock()).ToArray();
 
     private readonly string _directory;
 
@@ -41,18 +41,27 @@ public sealed class ArtworkStore
         try
         {
             var extension = GetExtension(mimeType);
-            var hash = Convert.ToHexString(SHA256.HashData(data))[..HashHexLength].ToLowerInvariant();
-            var path = Path.Combine(_directory, hash + extension);
-            if (File.Exists(path))
+            var hash = SHA256.HashData(data);
+            var path = Path.Combine(_directory, Convert.ToHexStringLower(hash.AsSpan(0, 16)) + extension);
+            lock (SaveLocks[hash[0] % SaveLocks.Length])
             {
+                if (File.Exists(path))
+                {
+                    return path;
+                }
+
+                Directory.CreateDirectory(_directory);
+                try
+                {
+                    AtomicFile.Write(path, stream => stream.Write(data), overwrite: false);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    // 另一个进程已发布相同内容，无需替换 Windows 上正在使用的文件。
+                }
+
                 return path;
             }
-
-            System.IO.Directory.CreateDirectory(_directory);
-            var temporaryPath = path + ".tmp";
-            File.WriteAllBytes(temporaryPath, data);
-            File.Move(temporaryPath, path, overwrite: true);
-            return path;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or NotSupportedException)

@@ -1,8 +1,7 @@
-using System;
+using AvaStudio.Helpers;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -89,14 +88,14 @@ public sealed class PlaylistStore
     /// <summary>向播放列表添加条目，跳过重复路径，返回实际添加数量。</summary>
     public int AddItems(PlaylistModel playlist, IEnumerable<MediaItem> items)
     {
+        var paths = new HashSet<string>(playlist.Items.Select(item => item.Path), MediaPath.Comparer);
         var added = 0;
         _suppressSave = true;
         try
         {
             foreach (var item in items)
             {
-                if (playlist.Items.Any(existing =>
-                        string.Equals(existing.Path, item.Path, StringComparison.OrdinalIgnoreCase)))
+                if (!paths.Add(item.Path))
                 {
                     continue;
                 }
@@ -206,10 +205,8 @@ public sealed class PlaylistStore
                     })
                     .ToList(),
             };
-            var json = JsonSerializer.Serialize(document, PlaylistJsonContext.Default.PlaylistDocument);
-            var temporaryPath = _filePath + ".tmp";
-            File.WriteAllText(temporaryPath, json);
-            File.Move(temporaryPath, _filePath, overwrite: true);
+            AtomicFile.Write(_filePath, stream =>
+                JsonSerializer.Serialize(stream, document, PlaylistJsonContext.Default.PlaylistDocument));
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or NotSupportedException)

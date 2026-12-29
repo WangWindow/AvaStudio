@@ -1,6 +1,6 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>$(AvaStudioFramework)</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -15,35 +15,25 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
   </PropertyGroup>
 
-  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
-    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+  <PropertyGroup Condition="'$(AvaStudioPlatform)' == 'Windows'">
     <DefineConstants>$(DefineConstants);WINDOWS;WINDOWS_SMTC</DefineConstants>
   </PropertyGroup>
 
-  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+  <PropertyGroup Condition="'$(AvaStudioPlatform)' == 'Linux'">
     <DefineConstants>$(DefineConstants);LINUX</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
-    <AvaloniaResource Include="Assets\**" />
+    <InternalsVisibleTo Include="AvaStudio.Tests" />
+    <EmbeddedResource Include="Assets/Icon.png" />
+    <EmbeddedResource Include="Views/*.css" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" />
-    <PackageReference Include="Avalonia.Themes.Fluent" />
-    <PackageReference Include="Avalonia.Fonts.Inter" />
-    <PackageReference Include="AvaloniaUI.DiagnosticsSupport">
-      <IncludeAssets Condition="'$(Configuration)' != 'Debug'">None</IncludeAssets>
-      <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
-    </PackageReference>
-    <PackageReference Include="CommunityToolkit.Mvvm" />
-    <PackageReference Include="FluentIcons.Avalonia" />
+    <PackageReference Include="AwAUI" />
+    <PackageReference Include="AwAUI.Icons.Lucide" />
     <PackageReference Include="TagLibSharp" />
     <PackageReference Include="TinyPinyin" />
-    <PackageReference Include="Tmds.DBus.Protocol" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <TrimmerRootAssembly Include="TagLibSharp" Condition="'$(Configuration)' == 'Release'"/>
+    <PackageReference Include="Tmds.DBus.Protocol" Condition="'$(AvaStudioPlatform)' == 'Linux'" />
   </ItemGroup>
 </Project>

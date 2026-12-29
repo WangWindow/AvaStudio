@@ -2,9 +2,9 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
-using Avalonia;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Imaging;
 using AvaStudio.Services.Library;
 
 namespace AvaStudio.Platform.Windows;
@@ -38,41 +38,35 @@ public sealed partial class WindowsVideoThumbnailProvider : IVideoThumbnailProvi
             return null;
         }
 
+        // 资料库在工作线程并行读取。每个成功的 CoInitializeEx（包括 S_FALSE）须配对释放。
+        const int rpcChangedMode = unchecked((int)0x80010106);
+        var initialized = CoInitializeEx(IntPtr.Zero, 0);
+        if (initialized < 0 && initialized != rpcChangedMode)
+        {
+            return null;
+        }
+
         var hBitmap = IntPtr.Zero;
+        var factory = IntPtr.Zero;
         try
         {
-            var iid = typeof(IShellItemImageFactory).GUID;
-            var result = SHCreateItemFromParsingName(videoPath, IntPtr.Zero, in iid, out var factory);
-            if (result != 0 || factory is null)
+            var iid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"); // IID_IShellItemImageFactory
+            var result = SHCreateItemFromParsingName(videoPath, IntPtr.Zero, in iid, out factory);
+            if (result < 0 || factory == IntPtr.Zero)
             {
                 return null;
             }
 
-            try
+            // 此接口在 IUnknown 的三个槽位之后只有 GetImage。显式 ABI 可用于 NativeAOT，
+            // 不需要动态 COM 包装器或保留基于反射的封送代码。
+            unsafe
             {
-                // Shell 以 cx/cy 中较大者为上限、按原始宽高比缩放：
-                // 16:9 视频得到 320x180，其它比例保持画面比例（界面用 UniformToFill 裁剪）。
-                var size = new SIZE { cx = width, cy = height };
-                result = factory.GetImage(
-                    size,
-                    SiigbfThumbnailOnly,
-                    out hBitmap);
-                if (result != 0 || hBitmap == IntPtr.Zero)
-                {
-                    return null;
-                }
-            }
-            finally
-            {
-                // 及时释放 Shell 项，避免扫描大量视频时累积 COM 引用。
-                // 本文件只在 WINDOWS 编译常量下参与编译，但项目 TFM 未限定平台，
-                // 分析器无法推断该分支，故在此局部关闭平台兼容性警告。
-#pragma warning disable CA1416
-                Marshal.ReleaseComObject(factory);
-#pragma warning restore CA1416
+                var table = *(IntPtr**)factory;
+                var getImage = (delegate* unmanaged[Stdcall]<IntPtr, SIZE, uint, out IntPtr, int>)table[3];
+                result = getImage(factory, new SIZE { cx = width, cy = height }, SiigbfThumbnailOnly, out hBitmap);
             }
 
-            return ConvertToPng(hBitmap);
+            return result >= 0 && hBitmap != IntPtr.Zero ? ConvertToPng(hBitmap) : null;
         }
         catch (Exception exception) when (
             exception is COMException
@@ -83,7 +77,7 @@ public sealed partial class WindowsVideoThumbnailProvider : IVideoThumbnailProvi
                 or NotSupportedException
                 or OutOfMemoryException)
         {
-            // 缩略图是可选内容：编解码器缺失、文件损坏或 Avalonia 渲染后端
+            // 缩略图是可选内容：编解码器缺失、文件损坏或图像编码器
             // 尚未就绪时按无封面处理，扫描继续。
             return null;
         }
@@ -92,6 +86,16 @@ public sealed partial class WindowsVideoThumbnailProvider : IVideoThumbnailProvi
             if (hBitmap != IntPtr.Zero)
             {
                 _ = DeleteObject(hBitmap);
+            }
+
+            if (factory != IntPtr.Zero)
+            {
+                Marshal.Release(factory);
+            }
+
+            if (initialized >= 0)
+            {
+                CoUninitialize();
             }
         }
     }
@@ -112,44 +116,9 @@ public sealed partial class WindowsVideoThumbnailProvider : IVideoThumbnailProvi
             return null;
         }
 
-        var pixels = ReadPixels(hBitmap, width, height);
-        if (pixels is null)
-        {
-            return null;
-        }
-
-        // 缩略图帧没有透明度语义，统一按不透明位图处理，避免保存出半透明黑边。
-        using var target = new WriteableBitmap(
-            new PixelSize(width, height),
-            new Vector(96, 96),
-            PixelFormat.Bgra8888,
-            AlphaFormat.Opaque);
-
-        using (var buffer = target.Lock())
-        {
-            var rowBytes = width * 4;
-            var copyBytes = Math.Min(rowBytes, buffer.RowBytes);
-            for (var y = 0; y < height; y++)
-            {
-                Marshal.Copy(
-                    pixels,
-                    y * rowBytes,
-                    IntPtr.Add(buffer.Address, y * buffer.RowBytes),
-                    copyBytes);
-            }
-        }
-
-        using var stream = new MemoryStream();
-        target.Save(stream, new PngBitmapEncoderOptions());
-        return stream.ToArray();
-    }
-
-    /// <summary>
-    /// 通过 GetDIBits 把 HBITMAP 的像素复制为自上而下的 BGRA 数组。
-    /// 负的 <c>biHeight</c> 表示行序与屏幕坐标一致，可省去逐行翻转。
-    /// </summary>
-    private static byte[]? ReadPixels(IntPtr hBitmap, int width, int height)
-    {
+        // 32 位 DIB 和 AwAUI 位图均使用每行 width * 4 字节的 BGRA 布局。
+        // 负高度表示从上至下。直接写入目标，避免额外分配和复制整帧。
+        using var target = new Bitmap(new PixelSize(width, height), PixelFormat.Bgra8888);
         var header = new BITMAPINFOHEADER
         {
             biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
@@ -160,8 +129,6 @@ public sealed partial class WindowsVideoThumbnailProvider : IVideoThumbnailProvi
             biCompression = BiRgb,
         };
         var info = new BITMAPINFO { bmiHeader = header, bmiColors = 0 };
-        var stride = width * 4;
-        var pixels = new byte[stride * height];
 
         var deviceContext = CreateCompatibleDC(IntPtr.Zero);
         if (deviceContext == IntPtr.Zero)
@@ -171,41 +138,18 @@ public sealed partial class WindowsVideoThumbnailProvider : IVideoThumbnailProvi
 
         try
         {
-            // 按文档要求，位图不应在调用 GetDIBits 时被选入 DC；
-            // 这里只用 DC 提供颜色格式上下文（32 位 BI_RGB 无需调色板）。
-            int lines;
-            unsafe
+            if (GetDIBits(deviceContext, hBitmap, 0, (uint)height, target.Address, ref info, DibRgbColors) != height)
             {
-                fixed (byte* bits = pixels)
-                {
-                    lines = GetDIBits(
-                        deviceContext,
-                        hBitmap,
-                        0,
-                        (uint)height,
-                        (IntPtr)bits,
-                        ref info,
-                        DibRgbColors);
-                }
+                return null;
             }
 
-            return lines == 0 ? null : pixels;
+            VideoBitmap.MakeOpaque(target);
+            return PngCodec.Encode(target);
         }
         finally
         {
             _ = DeleteDC(deviceContext);
         }
-    }
-
-    /// <summary>Shell 缩略图工厂；IID 固定，不需要运行时激活。</summary>
-    [ComImport]
-    [Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellItemImageFactory
-    {
-        /// <summary>获取缩略图；成功时返回 S_OK 并输出 HBITMAP。</summary>
-        [PreserveSig]
-        int GetImage(SIZE size, int flags, out IntPtr phbm);
     }
 
     /// <summary>Win32 SIZE，字段顺序与原生定义一致。</summary>
@@ -254,18 +198,15 @@ public sealed partial class WindowsVideoThumbnailProvider : IVideoThumbnailProvi
         public uint bmiColors;
     }
 
-    /// <summary>
-    /// 创建 Shell 项。字符串固定 UTF-16；返回值是 HRESULT，失败时不抛异常。
-    /// 注意：shell32 只导出无后缀的 <c>SHCreateItemFromParsingName</c>（本身即 Unicode 版本），
-    /// 因此必须设置 <c>ExactSpelling</c>，否则运行时会按 CharSet 寻找并不存在的 W 后缀入口。
-    /// 该入口使用 DllImport，因为 COM 接口封送无法由 LibraryImport 源生成器处理。
-    /// </summary>
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = true)]
-    private static extern int SHCreateItemFromParsingName(
-        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
-        IntPtr pbc,
-        in Guid riid,
-        [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory ppv);
+    [LibraryImport("ole32.dll")]
+    private static partial int CoInitializeEx(IntPtr reserved, uint apartment);
+
+    [LibraryImport("ole32.dll")]
+    private static partial void CoUninitialize();
+
+    [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int SHCreateItemFromParsingName(
+        string pszPath, IntPtr pbc, in Guid riid, out IntPtr ppv);
 
     [LibraryImport("gdi32.dll", EntryPoint = "GetObjectW")]
     private static partial int GetObject(IntPtr hObject, int cbSize, ref BITMAP lpvObject);

@@ -8,4 +8,5 @@
     <Deploy />
   </Project> -->
   <Project Path="AvaStudio/AvaStudio.csproj" />
+  <Project Path="AvaStudio.Tests/AvaStudio.Tests.csproj" />
 </Solution>

@@ -33,7 +33,7 @@ public sealed class MediaMetadataReader
 
     /// <summary>目录 → 回退封面路径的缓存，避免同目录每首歌都探测文件。</summary>
     private readonly ConcurrentDictionary<string, string?> _folderArtworkCache =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(MediaPath.Comparer);
 
     public MediaMetadataReader(ArtworkStore artworkStore, IVideoThumbnailProvider? videoThumbnailProvider = null)
     {
@@ -49,7 +49,27 @@ public sealed class MediaMetadataReader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var fileInfo = new FileInfo(path);
+        return Read(new FileInfo(path), previous);
+    }
+
+    internal void ResetFolderArtwork() => _folderArtworkCache.Clear();
+
+    // 目录封面可能在录音文件本身没有变化时被新增或移除。丢失的内嵌封面要重新提取。
+    internal MediaItem? Reuse(MediaItem item)
+    {
+        if (item.Kind == MediaItemKind.Audio &&
+            (item.ArtworkPath is null || IsFolderArtworkPath(item.Path, item.ArtworkPath)))
+        {
+            var path = FindFolderArtwork(item.Path);
+            return MediaPath.Comparer.Equals(path, item.ArtworkPath) ? item : item with { ArtworkPath = path };
+        }
+
+        return File.Exists(item.ArtworkPath) ? item : null;
+    }
+
+    internal MediaItem Read(FileInfo fileInfo, MediaItem? previous, bool extractThumbnail = true)
+    {
+        var path = fileInfo.FullName;
         if (!fileInfo.Exists)
         {
             throw new FileNotFoundException("媒体文件不存在。", path);
@@ -70,11 +90,11 @@ public sealed class MediaMetadataReader
         uint? trackNumber = null;
         uint? year = null;
         TimeSpan duration = TimeSpan.Zero;
-        string? artworkPath = previous?.ArtworkPath;
+        string? artworkPath = null;
 
         try
         {
-            using var tagFile = TagLib.File.Create(path);
+            using var tagFile = OpenTags(path);
             var tag = tagFile.Tag;
 
             title = Normalize(tag.Title) ?? string.Empty;
@@ -86,7 +106,7 @@ public sealed class MediaMetadataReader
                 ?? string.Empty;
             trackNumber = tag.Track == 0 ? null : tag.Track;
             year = tag.Year == 0 ? null : tag.Year;
-            duration = tagFile.Properties?.Duration ?? TimeSpan.Zero;
+            duration = AudioDuration.Read(tagFile, path);
 
             var picture = tag.Pictures
                 .Where(static item => item.Data is { Count: > 0 })
@@ -113,7 +133,10 @@ public sealed class MediaMetadataReader
                 artworkPath = null;
             }
 
-            artworkPath ??= TryExtractVideoThumbnail(path);
+            if (extractThumbnail)
+            {
+                artworkPath ??= TryExtractVideoThumbnail(path);
+            }
         }
         else
         {
@@ -145,6 +168,21 @@ public sealed class MediaMetadataReader
             LastPlayedUtc = lastPlayedUtc,
         };
     }
+
+    // TagLib.File.Create 通过反射查找解析器，在 NativeAOT 发布时构造函数可能被裁剪。
+    // 显式引用所支持容器的解析器，保留每个格式实际用到的代码。
+    private static TagLib.File OpenTags(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".mp3" => new TagLib.Mpeg.AudioFile(path),
+        ".flac" => new TagLib.Flac.File(path),
+        ".wav" or ".avi" => new TagLib.Riff.File(path),
+        ".m4a" or ".mp4" or ".m4v" or ".mov" => new TagLib.Mpeg4.File(path),
+        ".aac" => new TagLib.Aac.File(path),
+        ".ogg" or ".opus" => new TagLib.Ogg.File(path),
+        ".wma" or ".wmv" => new TagLib.Asf.File(path),
+        ".mkv" or ".webm" => new TagLib.Matroska.File(path),
+        _ => throw new NotSupportedException("此容器只由播放器读取"),
+    };
 
     /// <summary>
     /// 从视频画面提取缩略图并交给 <see cref="ArtworkStore"/> 缓存。
@@ -182,7 +220,7 @@ public sealed class MediaMetadataReader
             var mediaDirectory = System.IO.Path.GetDirectoryName(mediaPath);
             var artworkDirectory = System.IO.Path.GetDirectoryName(artworkPath);
             return !string.IsNullOrWhiteSpace(mediaDirectory)
-                && string.Equals(mediaDirectory, artworkDirectory, StringComparison.OrdinalIgnoreCase);
+                && MediaPath.Comparer.Equals(mediaDirectory, artworkDirectory);
         }
         catch (ArgumentException)
         {

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(AvaStudioFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AvaStudioRoot Condition="'$(AvaStudioRoot)' == ''">../..</AvaStudioRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(AvaStudioRoot)/AvaStudio/AvaStudio.csproj" />
+  </ItemGroup>
+</Project>
