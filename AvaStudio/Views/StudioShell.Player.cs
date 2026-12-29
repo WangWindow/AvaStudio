@@ -171,7 +171,13 @@ internal sealed partial class StudioShell
             VolumeBy(-Math.Sign(e.DeltaY) * 3);
             e.PreventDefault();
         };
-        if (video)
+        if (Player.PlaybackError is { } error)
+        {
+            stage.Children.Add(Box("playback-error", Empty("无法播放此文件", error, Box("actions",
+                Command(L.RefreshCw, "重试", () => Run(() => Player.PlayCurrentAsync(_lifetime.Token)), "accent"),
+                Command(L.FolderOpen, "打开其他文件", () => PickFiles())), L.CircleAlert)));
+        }
+        else if (video)
         {
             var picture = Box("video-stage");
             if (!NativeVideo || _dialog is null)

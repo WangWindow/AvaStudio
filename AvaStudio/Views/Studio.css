@@ -429,6 +429,9 @@
 .narrow .clock { font-size: 12px; margin-left: 2px; }
 .stage, .audio-stage, .video-stage { position: absolute; inset: 0; }
 .stage { overflow: hidden; background: #000000; --sub: #d7d9e0; }
+.playback-error { position: absolute; inset: 58px 0 86px; display: flex; padding: 0 24px; }
+.playback-error .empty { padding: 0; }
+.playback-error .empty-description { max-width: 100%; overflow-wrap: anywhere; }
 .video-stage { display: flex; background: #000000; }
 .video-output { width: 100%; height: 100%; flex: 1; }
 .native .video-stage { top: 58px; bottom: 86px; }

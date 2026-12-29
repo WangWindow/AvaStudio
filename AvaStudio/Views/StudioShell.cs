@@ -454,7 +454,17 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
         });
     }
 
-    private void ReportError(string message) => Notice(message);
+    private void ReportError(string message)
+    {
+        if (_immersive && message == Player.PlaybackError)
+        {
+            WakeControls();
+            Invalidate();
+            return;
+        }
+
+        Notice(message);
+    }
 
     private void Notice(string message, Action? action = null, string label = "")
     {

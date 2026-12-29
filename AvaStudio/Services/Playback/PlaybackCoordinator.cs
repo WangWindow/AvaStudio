@@ -96,6 +96,9 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>当前引擎快照。</summary>
     public PlaybackSnapshot Snapshot => _snapshot;
 
+    /// <summary>当前媒体的打开或播放错误，回收空闲会话后仍可重试。</summary>
+    public string? PlaybackError { get; private set; }
+
     /// <summary>是否随机播放。</summary>
     public bool IsShuffle => _shuffle;
 
@@ -172,7 +175,11 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            ReportStatus($"无法播放“{item.DisplayTitle}”：{exception.Message}");
+            if (!_disposed && ReferenceEquals(item, _currentItem))
+            {
+                PlaybackError = exception.Message;
+                ReportStatus(PlaybackError);
+            }
         }
     }
 
@@ -648,9 +655,10 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
                 throw;
             }
 
-            throw new InvalidOperationException(
-                $"无法加载 libmpv 播放引擎：{exception.Message}。请确认 libmpv 原生库已放在应用目录下。",
-                exception);
+            var message = exception is FileNotFoundException or DllNotFoundException or BadImageFormatException
+                ? "无法加载 libmpv。请检查应用目录下的 libmpv 文件夹和系统依赖。"
+                : $"无法初始化播放引擎。{exception.Message}";
+            throw new InvalidOperationException(message, exception);
         }
         finally
         {
@@ -673,6 +681,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         _currentItem = item;
         if (changed)
         {
+            PlaybackError = null;
             CurrentItemChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -724,6 +733,11 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
         var previous = _snapshot.Phase;
         _snapshot = e.Snapshot;
+        if (_snapshot.Phase is PlaybackPhase.Opening or PlaybackPhase.Playing)
+        {
+            PlaybackError = null;
+        }
+
         // 只在文件真正开始播放后写入一次历史。加载失败、暂停后继续或已切走的文件都不应重复写盘。
         if (_snapshot.Phase == PlaybackPhase.Playing && _snapshot.Generation != _lastPlayedGeneration
             && _currentItem is { } item && MediaPath.Comparer.Equals(_snapshot.Source?.Path, item.Path))
@@ -739,9 +753,14 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
         StateChanged?.Invoke(this, EventArgs.Empty);
 
-        if (_snapshot.Phase == PlaybackPhase.Failed && _snapshot.Failure is { } failure)
+        if (previous != PlaybackPhase.Failed && _snapshot.Phase == PlaybackPhase.Failed &&
+            _snapshot.Failure is { } failure && _currentItem is not null &&
+            MediaPath.Comparer.Equals(_snapshot.Source?.Path, _currentItem.Path))
         {
-            ReportStatus($"播放失败：{failure.Message}");
+            PlaybackError = failure.Message.Equals("unrecognized file format", StringComparison.OrdinalIgnoreCase)
+                ? "无法识别文件格式，请检查文件是否完整或尝试其他媒体。"
+                : failure.Message;
+            ReportStatus(PlaybackError);
         }
         else if (previous != PlaybackPhase.Ended && _snapshot.Phase == PlaybackPhase.Ended && !_autoAdvancePending)
         {

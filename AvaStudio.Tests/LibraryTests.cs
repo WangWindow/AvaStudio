@@ -129,6 +129,36 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
+    public async Task MissingRuntimeCanBeRetriedAndDoesNotAddToHistory()
+    {
+        var attempts = 0;
+        await using var player = new PlaybackCoordinator(_library, _settings, () =>
+        {
+            attempts++;
+            throw new DllNotFoundException();
+        });
+        await player.PlayAsync(Item("one.mp4"));
+        Assert.Contains("libmpv", player.PlaybackError);
+        await player.PlayCurrentAsync();
+        Assert.Equal(2, attempts);
+        Assert.Empty(_library.RecentItems);
+        await player.ClearQueueAsync();
+        Assert.Null(player.PlaybackError);
+    }
+
+    [Fact]
+    public async Task CancelledOpenDoesNotInitializeTheEngineOrShowAnError()
+    {
+        var requests = 0;
+        await using var player = new PlaybackCoordinator(_library, _settings, () => { requests++; return null; });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            player.PlayAsync(Item("one.mp4"), cancellationToken: new CancellationToken(true)));
+        Assert.Equal(0, requests);
+        Assert.Null(player.PlaybackError);
+        Assert.Empty(_library.RecentItems);
+    }
+
+    [Fact]
     public async Task RemovingSelectedEntriesAdvancesOnceWithoutStartingAnIdleEngine()
     {
         var requested = 0;
