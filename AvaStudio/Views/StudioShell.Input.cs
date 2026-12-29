@@ -80,16 +80,31 @@ internal sealed partial class StudioShell
             switch (key)
             {
                 case " ":
-                case "k": if (!e.IsRepeat) Run(() => Player.TogglePlayPauseAsync()); break;
+                case "k":
+                    if (!e.IsRepeat)
+                    {
+                        Run(() => Player.TogglePlayPauseAsync());
+                    }
+                    break;
                 case "arrowleft": SeekBy(-5); break;
                 case "arrowright": SeekBy(5); break;
                 case "j": SeekBy(-10); break;
                 case "l": SeekBy(10); break;
                 case "arrowup": VolumeBy(5); break;
                 case "arrowdown": VolumeBy(-5); break;
-                case "m": if (!e.IsRepeat) Run(() => Player.ToggleMuteAsync()); break;
+                case "m":
+                    if (!e.IsRepeat)
+                    {
+                        Run(() => Player.ToggleMuteAsync());
+                    }
+                    break;
                 case "f":
-                case "f11": if (!e.IsRepeat) ToggleFullscreen(); break;
+                case "f11":
+                    if (!e.IsRepeat)
+                    {
+                        ToggleFullscreen();
+                    }
+                    break;
                 case "n": Run(() => Player.NextAsync()); break;
                 case "p": Run(() => Player.PreviousAsync()); break;
                 default: return;

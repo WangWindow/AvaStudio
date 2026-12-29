@@ -245,8 +245,13 @@ internal sealed partial class StudioShell
             Tool(Symbols.Next, "下一项 (N)", () => Run(() => Player.NextAsync()), "", 19),
             new PlaybackTime { Player = Player, Short = Narrow },
             Box("grow"),
-            new VolumeControl { Player = Player, Narrow = narrow, SetVolume = value => Run(() => SetVolumeAsync(value)),
-                Toggle = () => Run(() => Player.ToggleMuteAsync()) },
+            new VolumeControl
+            {
+                Player = Player,
+                Narrow = narrow,
+                SetVolume = value => Run(() => SetVolumeAsync(value)),
+                Toggle = () => Run(() => Player.ToggleMuteAsync())
+            },
             Narrow ? null : Tool(Symbols.Shuffle, Player.IsShuffle ? "关闭随机播放" : "随机播放",
                 Player.ToggleShuffle, Player.IsShuffle ? "on" : ""),
             Narrow ? null : Tool(Player.RepeatMode == RepeatMode.One ? Symbols.RepeatOne : Symbols.Repeat,

@@ -1,10 +1,7 @@
 #if LINUX
-using System;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Imaging;

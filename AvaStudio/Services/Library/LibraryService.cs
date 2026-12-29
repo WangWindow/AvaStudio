@@ -381,7 +381,8 @@ public sealed class LibraryService
             .ToArray();
 
         return new LibrarySnapshot(items, musicItems, videoItems, BuildAlbums(musicItems),
-            BuildArtists(musicItems), videoFolders, videoRoots) { Directories = nodes };
+            BuildArtists(musicItems), videoFolders, videoRoots)
+        { Directories = nodes };
     }
 
     /// <summary>按专辑名与专辑艺术家聚合音频。</summary>

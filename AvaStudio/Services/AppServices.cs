@@ -1,6 +1,4 @@
-using System;
 using System.Diagnostics;
-using System.Threading.Tasks;
 using AvaStudio.Playback;
 using AvaStudio.Platform;
 using AvaStudio.Services.Library;

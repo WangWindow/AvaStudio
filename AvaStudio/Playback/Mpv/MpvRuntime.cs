@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 using AvaStudio.Platform;
 
 namespace AvaStudio.Playback.Mpv;

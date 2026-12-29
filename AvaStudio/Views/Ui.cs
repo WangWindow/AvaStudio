@@ -11,10 +11,10 @@ internal static class Ui
 
     internal static Text Label(string text, string style = "") => new(text) { Class = style };
 
-    internal static Div Box(string style, params Node?[] children) =>
+    internal static Div Box(string style, params ReadOnlySpan<Node?> children) =>
         new() { Class = style, Children = new NodeList(children) };
 
-    internal static Button Press(string name, string style, Action action, params Node?[] children)
+    internal static Button Press(string name, string style, Action action, params ReadOnlySpan<Node?> children)
     {
         var button = new Button
         {

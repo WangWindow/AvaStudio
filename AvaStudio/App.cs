@@ -26,7 +26,8 @@ public sealed class App(AppSettingsService settings, string[] args) : Applicatio
                 CornerPreference = WindowCornerPreference.Round,
                 Backdrop = OperatingSystem.IsWindows() ? WindowBackdrop.Mica : WindowBackdrop.None,
                 Icon = AppResources.Logo,
-            }) { Content = shell };
+            })
+            { Content = shell };
         }
         else if (Lifetime is SingleViewApplicationLifetime single)
         {
