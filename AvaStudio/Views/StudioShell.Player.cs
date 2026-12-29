@@ -100,7 +100,7 @@ internal sealed partial class StudioShell
             Invalidate();
         }
 
-        if (!_hideScheduled && _immersive && _playing && Player.IsVideo && !NativeVideo)
+        if (!_hideScheduled && _immersive && _playing && Player.IsVideo)
         {
             _hideScheduled = true;
             Run(HideControlsAsync);
@@ -111,7 +111,7 @@ internal sealed partial class StudioShell
     {
         try
         {
-            while (_immersive && _playing && Player.IsVideo && !NativeVideo)
+            while (_immersive && _playing && Player.IsVideo)
             {
                 var remaining = 2500 - (Environment.TickCount64 - _lastPointerActivity);
                 if (remaining > 0)
@@ -164,7 +164,7 @@ internal sealed partial class StudioShell
     {
         var item = CurrentItem!;
         var video = Player.IsVideo;
-        var stage = Box("stage" + (NativeVideo ? " native" : ""));
+        var stage = Box("stage" + (NativeVideo && _showingControls ? " native" : ""));
         stage.OnPointerMove = _ => WakeControls();
         stage.OnWheel = e =>
         {
@@ -195,7 +195,7 @@ internal sealed partial class StudioShell
                 Label(item.DisplayTitle, "song-title ellipsis"), Label(item.DisplayMeta, "song-artist ellipsis")));
         }
 
-        if (_showingControls || !video || NativeVideo)
+        if (_showingControls || !video)
         {
             var header = Caption(true);
             HoverControls(header);

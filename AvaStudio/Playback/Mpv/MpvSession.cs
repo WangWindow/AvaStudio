@@ -42,7 +42,7 @@ public sealed class MpvSession : IPlaybackSession
     private readonly SemaphoreSlim _commandGate = new(1, 1);
     private readonly Dictionary<ulong, TaskCompletionSource<int>> _pending = [];
     private readonly TaskCompletionSource _closeCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly Thread _eventLoop;
+    private readonly TaskCompletionSource _loopExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private PlaybackSnapshot _snapshot;
     private PlaybackSnapshot _publishedSnapshot;
@@ -86,12 +86,12 @@ public sealed class MpvSession : IPlaybackSession
 
         ObserveProperties();
 
-        _eventLoop = new Thread(RunEventLoop)
+        var eventLoop = new Thread(RunEventLoop)
         {
             IsBackground = true,
             Name = "libmpv-event-loop",
         };
-        _eventLoop.Start();
+        eventLoop.Start();
     }
 
     public event EventHandler<PlaybackSnapshotChangedEventArgs>? SnapshotChanged;
@@ -333,11 +333,8 @@ public sealed class MpvSession : IPlaybackSession
             _commandGate.Release();
         }
 
-        if (Thread.CurrentThread != _eventLoop)
-        {
-            _eventLoop.Join();
-        }
-
+        // 不在 UI 线程 Join。事件循环退出后才可释放它仍可能访问的 mpv 句柄。
+        await _loopExited.Task.ConfigureAwait(false);
         await _runtime.DisposeAsync().ConfigureAwait(false);
 
         Mutate(
@@ -746,6 +743,10 @@ public sealed class MpvSession : IPlaybackSession
             {
                 Debug.WriteLine($"libmpv event loop failed: {exception}");
             }
+        }
+        finally
+        {
+            _loopExited.TrySetResult();
         }
     }
 

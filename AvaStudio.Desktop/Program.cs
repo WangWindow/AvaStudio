@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using AwAUI.Desktop;
+using AvaStudio.Platform;
 using AvaStudio.Services.Settings;
 using AvaStudio.Services.Shell;
 
@@ -27,6 +28,7 @@ internal static class Program
 
         return AwAppBuilder.Create()
             .UseAppId("AvaStudio")
+            .UseGpuRenderer(VideoOutputFactory.PreferGpuCompositor)
             .ConfigureHost((host, _) =>
             {
                 host.EnableSynchronizationContext();
