@@ -3,7 +3,7 @@ namespace AvaStudio.Helpers;
 /// <summary>先在目标目录完整写入，再原子替换。多实例和并行扫描不会共用同一临时文件。</summary>
 internal static class AtomicFile
 {
-    public static void Write(string path, Action<Stream> write)
+    public static void Write(string path, Action<Stream> write, bool overwrite = true)
     {
         var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         try
@@ -13,7 +13,7 @@ internal static class AtomicFile
                 write(stream);
             }
 
-            File.Move(temporary, path, overwrite: true);
+            File.Move(temporary, path, overwrite);
         }
         catch
         {
