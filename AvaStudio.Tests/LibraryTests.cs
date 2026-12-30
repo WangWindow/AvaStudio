@@ -21,7 +21,12 @@ public sealed class LibraryTests : IDisposable
 
     private LibraryService CreateLibrary() => new(_settings, new ArtworkStore(_settings.SettingsDirectory));
 
-    private static MediaItem Item(string name) => new() { Path = name, Title = name };
+    private static MediaItem Item(string name)
+    {
+        // Match the real library. Music can start without constructing a video output.
+        MediaFileTypes.TryClassify(name, out var kind);
+        return new MediaItem { Path = name, Title = name, Kind = kind };
+    }
 
     [Fact]
     public async Task BatchAppendDeduplicatesInOrderAndNotifiesOnce()
