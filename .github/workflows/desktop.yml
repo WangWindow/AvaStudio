@@ -45,51 +45,7 @@ jobs:
             throw "Unexpected libmpv bundle"
           }
           Expand-Archive -Path $bundle -DestinationPath ./artifacts/desktop/libmpv/win-x64
-      - name: Verify automatic playback transitions and exit on Windows
+      - name: Verify Windows video pixels, playback transitions and exit
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $clip = (Resolve-Path ./AvaStudio.Tests/Fixtures/colors.mp4).Path
-          # Different paths exercise end-of-file transitions in a single libmpv session.
-          $second = Join-Path $env:RUNNER_TEMP 'second clip.mp4'
-          $third = Join-Path $env:RUNNER_TEMP 'third clip.mp4'
-          Copy-Item $clip $second
-          Copy-Item $clip $third
-          $history = Join-Path $env:LOCALAPPDATA 'AvaStudio/recent.json'
-          $files = '"{0}" "{1}" "{2}"' -f $clip, $second, $third
-          $app = Start-Process -FilePath ./artifacts/desktop/AvaStudio.Desktop.exe -ArgumentList $files -PassThru
-          try {
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            while ($app.MainWindowHandle -eq 0 -and !$app.HasExited -and $timer.Elapsed.TotalSeconds -lt 30) {
-              Start-Sleep -Milliseconds 200
-              $app.Refresh()
-            }
-            if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "No visible player window" }
-            if (!$app.WaitForInputIdle(15000)) { throw "Window did not become responsive" }
-            Write-Host "Opened $($app.MainWindowTitle)"
-            $items = @()
-            while (!$app.HasExited -and $timer.Elapsed.TotalSeconds -lt 60) {
-              if (Test-Path $history) {
-                $items = (Get-Content $history -Raw | ConvertFrom-Json).Items
-                if ($items.Count -eq 3) { break }
-              }
-              Start-Sleep -Milliseconds 300
-            }
-            if ($items.Count -ne 3) { throw "The queue did not reach the third clip" }
-            $expected = @($third, $second, $clip)
-            for ($i = 0; $i -lt 3; $i++) {
-              if ($items[$i].Path -ne $expected[$i] -or $items[$i].Duration -ne '00:00:06') {
-                throw "Unexpected playback order or duration"
-              }
-            }
-            Write-Host "Verified playback of all three clips"
-            if (!$app.CloseMainWindow() -or !$app.WaitForExit(20000)) { throw "Window did not close" }
-            if ($app.ExitCode -ne 0) { throw "Unexpected exit code $($app.ExitCode)" }
-          } finally {
-            if (!$app.HasExited) { $app.Kill() }
-            $log = Join-Path $env:LOCALAPPDATA 'AvaStudio/logs/crash.log'
-            if (Test-Path $log) {
-              Get-Content $log -Tail 25
-              throw "AvaStudio logged an unhandled exception"
-            }
-          }
+        run: ./scripts/windows/Test-Playback.ps1

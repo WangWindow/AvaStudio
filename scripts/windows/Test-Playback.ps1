@@ -1,0 +1,131 @@
+# Isolated Windows runner only. Never overwrite an existing local AvaStudio profile.
+$ErrorActionPreference = 'Stop'
+$profilePath = Join-Path $env:LOCALAPPDATA 'AvaStudio'
+if (!$IsWindows -or !$env:GITHUB_ACTIONS -or (Test-Path $profilePath)) {
+    throw 'Use a clean Windows Actions runner for the playback smoke test.'
+}
+New-Item $profilePath -ItemType Directory | Out-Null
+$history = Join-Path $profilePath 'recent.json'
+$settings = Join-Path $profilePath 'settings.json'
+$log = Join-Path $profilePath 'logs/crash.log'
+$clip = (Resolve-Path ./AvaStudio.Tests/Fixtures/colors.mp4).Path
+
+# Sample only the center of our own video window. The synthetic fixture continuously
+# rotates hue, so advancing playback time with a black/frozen surface must fail.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VideoProbe
+{
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, int msg, int key, IntPtr data);
+
+    public static void Key(IntPtr hwnd, int key)
+    {
+        PostMessageW(hwnd, 0x100, key, (IntPtr)1);
+        PostMessageW(hwnd, 0x101, key, (IntPtr)unchecked((int)0xc0000001));
+    }
+
+    public static string Size(IntPtr hwnd)
+    {
+        GetClientRect(hwnd, out var rect);
+        return rect.Right + "x" + rect.Bottom;
+    }
+
+    public static uint Sample(IntPtr hwnd)
+    {
+        if (!GetClientRect(hwnd, out var rect)) throw new InvalidOperationException("Missing video window");
+        var p = new Point { X = rect.Right * 53 / 100, Y = rect.Bottom / 2 };
+        if (!ClientToScreen(hwnd, ref p)) throw new InvalidOperationException("Invalid client area");
+        var dc = GetDC(IntPtr.Zero);
+        try { return GetPixel(dc, p.X, p.Y); }
+        finally { ReleaseDC(IntPtr.Zero, dc); }
+    }
+}
+'@
+
+function Measure-Picture($app, $stage, $seconds) {
+    $window = $app.MainWindowHandle
+    $colors = [System.Collections.Generic.HashSet[uint32]]::new()
+    $cpu = $app.TotalProcessorTime
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $black = 0
+    $samples = 0
+    while ($timer.Elapsed.TotalSeconds -lt $seconds) {
+        $pixel = [VideoProbe]::Sample($window)
+        if ($pixel -eq [uint32]::MaxValue) { throw 'Unable to read the player window' }
+        if (($pixel -band 0xf0f0f0) -eq 0) { $black++ }
+        $null = $colors.Add($pixel)
+        $samples++
+        Start-Sleep -Milliseconds 55
+    }
+    $app.Refresh()
+    $load = [Math]::Round(($app.TotalProcessorTime - $cpu).TotalSeconds * 100 / $timer.Elapsed.TotalSeconds, 1)
+    $rss = [Math]::Round($app.WorkingSet64 / 1MB, 1)
+    $size = [VideoProbe]::Size($window)
+    Write-Host "$stage $size samples=$samples colors=$($colors.Count) black=$black CPU=$load% RSS=$rss MiB"
+    if ($colors.Count -lt 4 -or $black -gt $samples / 3) { $script:badPictures += $stage }
+}
+
+$script:badPictures = @()
+foreach ($mode in 'software', 'native') {
+    @{ UseNativeVideoRendering = ($mode -eq 'native') } | ConvertTo-Json | Set-Content $settings
+    $paths = foreach ($i in 1..3) {
+        $copy = Join-Path $env:RUNNER_TEMP "$mode clip $i.mp4"
+        Copy-Item $clip $copy
+        $copy
+    }
+    $files = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $app = Start-Process -FilePath ./artifacts/desktop/AvaStudio.Desktop.exe -ArgumentList $files -PassThru
+    try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 150
+            $app.Refresh()
+            if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 40) { throw "No playback in $mode mode" }
+        } until ($app.MainWindowHandle -ne 0 -and (Test-Path $history) -and
+            (Get-Content $history -Raw | ConvertFrom-Json).Items[0].Path -eq $paths[0])
+        if (!$app.WaitForInputIdle(15000)) { throw 'Window did not become responsive' }
+        $window = $app.MainWindowHandle
+        if (![VideoProbe]::MoveWindow($window, 10, 10, 960, 620, $true)) { throw 'Cannot move player' }
+        Start-Sleep -Milliseconds 650
+        Measure-Picture $app "$mode window" 3
+        if (![VideoProbe]::MoveWindow($window, 10, 10, 690, 480, $true)) { throw 'Cannot resize player' }
+        Start-Sleep -Milliseconds 250
+        Measure-Picture $app "$mode resize" 1.2
+        [VideoProbe]::Key($window, 0x7a) # F11
+        Start-Sleep -Milliseconds 750
+        Measure-Picture $app "$mode fullscreen" 2
+        [VideoProbe]::Key($window, 0x7a)
+        Start-Sleep -Milliseconds 400
+        Measure-Picture $app "$mode restore" 2
+        do {
+            Start-Sleep -Milliseconds 200
+            if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 60) { throw 'Playback stalled' }
+            $items = (Get-Content $history -Raw | ConvertFrom-Json).Items
+        } until ($items[0].Path -eq $paths[2])
+        for ($i = 0; $i -lt 3; $i++) {
+            if ($items[$i].Path -ne $paths[2 - $i] -or $items[$i].Duration -ne '00:00:06') {
+                throw 'Unexpected playback order or duration'
+            }
+        }
+        Write-Host "Verified playback of all three clips in $mode mode"
+        if (!$app.CloseMainWindow() -or !$app.WaitForExit(20000)) { throw 'Window did not close' }
+        if ($app.ExitCode -ne 0) { throw "Unexpected exit code $($app.ExitCode)" }
+    } finally {
+        if (!$app.HasExited) { $app.Kill() }
+        $app.Dispose()
+        if (Test-Path $log) {
+            Get-Content $log -Tail 25
+            throw 'AvaStudio logged an unhandled exception'
+        }
+    }
+}
+if ($script:badPictures.Count) { throw "Missing motion in $script:badPictures" }
