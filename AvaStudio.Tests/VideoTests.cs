@@ -58,7 +58,8 @@ public sealed class VideoTests
     [InlineData(3840, 2160, 3840, 2160, false, 2560, 1440)]
     [InlineData(3840, 2160, 3840, 2160, true, 3840, 2160)]
     [InlineData(1600, 800, 1080, 1920, true, 450, 800)]
-    [InlineData(800, 400, 0, 0, false, 800, 400)]
+    [InlineData(800, 400, 0, 0, false, 0, 0)]
+    [InlineData(3840, 2160, 0, 0, true, 0, 0)]
     [InlineData(0, 0, 3840, 2160, true, 0, 0)]
     public void FitOutputWithoutSoftwareUpscaling(int width, int height, int sourceWidth, int sourceHeight,
         bool accelerated, int expectedWidth, int expectedHeight)
@@ -73,6 +74,8 @@ public sealed class VideoTests
     {
         Assert.Equal(new PixelSize(1920, 1080),
             CompositedVideoOutput.TargetSize(new PixelSize(1920, 1200), new PixelSize(640, 360), true, true));
+        Assert.Equal(new PixelSize(640, 360),
+            CompositedVideoOutput.TargetSize(new PixelSize(3840, 2160), new PixelSize(160, 90), true, true));
     }
 
     [Theory]

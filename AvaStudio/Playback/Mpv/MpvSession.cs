@@ -764,7 +764,7 @@ public sealed class MpvSession : IPlaybackSession
                 HandleFileLoaded();
                 break;
             case MpvEventId.VideoReconfig:
-                _runtime.SetDisplaySize(GetInt64Property("dwidth"), GetInt64Property("dheight"));
+                UpdateDisplaySize();
                 break;
             case MpvEventId.EndFile:
                 HandleEndFile(mpvEvent);
@@ -775,6 +775,19 @@ public sealed class MpvSession : IPlaybackSession
             default:
                 break;
         }
+    }
+
+    private void UpdateDisplaySize()
+    {
+        long width = GetInt64Property("dwidth");
+        long height = GetInt64Property("dheight");
+        if (width <= 0 || height <= 0)
+        {
+            width = GetInt64Property("width");
+            height = GetInt64Property("height");
+        }
+
+        _runtime.SetDisplaySize(width, height);
     }
 
     private void HandleCommandReply(MpvEvent mpvEvent)
@@ -802,6 +815,11 @@ public sealed class MpvSession : IPlaybackSession
     private void HandleFileLoaded()
     {
         MediaKind trackKind = ReadTrackMediaKind();
+        if (trackKind == MediaKind.Video)
+        {
+            UpdateDisplaySize();
+        }
+
         TimeSpan? duration = TryGetDoubleProperty("duration") is double seconds && seconds > 0
             ? TimeSpan.FromSeconds(seconds)
             : null;

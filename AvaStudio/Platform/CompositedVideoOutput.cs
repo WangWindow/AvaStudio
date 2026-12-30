@@ -139,25 +139,23 @@ internal sealed class CompositedVideoOutput(
     // 4K 窗口的尺寸，也无需每帧转换和上传信箱黑边。最终等比缩放交给 AwAUI。
     internal static PixelSize TargetSize(PixelSize viewport, PixelSize video, bool accelerated, bool highQuality)
     {
-        if (viewport.IsEmpty)
+        // 等待 VIDEO_RECONFIG 提供有效尺寸，避免先分配整窗空帧并编译无用的缩放着色器。
+        if (viewport.IsEmpty || video.IsEmpty)
         {
             return default;
         }
 
-        var source = video.IsEmpty ? viewport : video;
-        var scale = Math.Min((double)viewport.Width / source.Width, (double)viewport.Height / source.Height);
+        var scale = Math.Min((double)viewport.Width / video.Width, (double)viewport.Height / video.Height);
         if (!accelerated)
         {
-            scale = Math.Min(scale, Math.Min(2560d / source.Width, 1440d / source.Height));
+            scale = Math.Min(scale, Math.Min(2560d / video.Width, 1440d / video.Height));
         }
 
-        if (!highQuality)
-        {
-            scale = Math.Min(scale, 1);
-        }
-
-        return new PixelSize(Math.Max(1, (int)Math.Round(source.Width * scale)),
-            Math.Max(1, (int)Math.Round(source.Height * scale)));
+        // 高画质路径最多放大到每边四倍（540p → 2160p）。更大倍率交给合成器，
+        // 避免在拖动窗口时为低分辨率视频反复分配整窗纹理。
+        scale = Math.Min(scale, accelerated && highQuality ? 4 : 1);
+        return new PixelSize(Math.Max(1, (int)Math.Round(video.Width * scale)),
+            Math.Max(1, (int)Math.Round(video.Height * scale)));
     }
 
     private void RequestFrame()
