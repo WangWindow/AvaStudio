@@ -14,7 +14,7 @@ internal sealed partial class X11VideoOutput(
 {
     private nuint _window = window;
     private volatile GlxRenderer? _renderer;
-    private volatile SoftwareVideoOutput? _fallback;
+    private volatile CompositedVideoOutput? _fallback;
 
     public bool UsesNativeSurface => _fallback is null;
     public bool Accelerated => _fallback is null;
@@ -53,7 +53,7 @@ internal sealed partial class X11VideoOutput(
             catch (Exception e) when (e is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
             {
                 System.Diagnostics.Debug.WriteLine($"[GLX] {e.Message}");
-                _fallback = new SoftwareVideoOutput(post);
+                _fallback = new CompositedVideoOutput(post);
                 post(outputChanged);
             }
         }
@@ -76,6 +76,7 @@ internal sealed partial class X11VideoOutput(
         return true;
     }
 
+    public void SetDisplaySize(AwAUI.PixelSize size) => _fallback?.SetDisplaySize(size);
     public void Hide() => _fallback?.Hide();
     public void ReleaseFrame() => _fallback?.ReleaseFrame();
 

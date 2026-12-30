@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using AwAUI;
 using AvaStudio.Platform;
 
 namespace AvaStudio.Playback.Mpv;
@@ -50,6 +50,19 @@ public sealed class MpvRuntime : IAsyncDisposable
         string libraryPath = locator.ResolveLibraryPath();
         EnsureLibraryLoaded(libraryPath);
 
+        try
+        {
+            return CreateCore(videoOutput, libraryPath);
+        }
+        catch (Exception error) when (videoOutput is CompositedVideoOutput { Accelerated: true } output)
+        {
+            output.DisableAcceleration(error.Message);
+            return CreateCore(videoOutput, libraryPath);
+        }
+    }
+
+    private static MpvRuntime CreateCore(IVideoOutput? videoOutput, string libraryPath)
+    {
         IntPtr context = LibMpv.mpv_create();
         if (context == IntPtr.Zero)
         {
@@ -79,6 +92,14 @@ public sealed class MpvRuntime : IAsyncDisposable
         {
             LibMpv.mpv_terminate_destroy(context);
             throw;
+        }
+    }
+
+    internal void SetDisplaySize(long width, long height)
+    {
+        if (width is > 0 and <= int.MaxValue && height is > 0 and <= int.MaxValue)
+        {
+            _videoOutput?.SetDisplaySize(new PixelSize((int)width, (int)height));
         }
     }
 
@@ -129,17 +150,16 @@ public sealed class MpvRuntime : IAsyncDisposable
     {
         ConfigureBase(context);
 
-        if (videoOutput is INativeVideoOutput nativeOutput && nativeOutput.WindowId != 0)
-        {
-            ConfigureNative(context, nativeOutput);
-        }
-        else if (videoOutput is IMpvRenderVideoOutput render)
+        if (videoOutput is IMpvRenderVideoOutput render)
         {
             SetOption(context, "vo", "libmpv");
             if (render.Accelerated)
             {
                 SetOption(context, "hwdec", "auto-safe");
-                ConfigureGpuQuality(context);
+                if (render.HighQuality)
+                {
+                    ConfigureGpuQuality(context);
+                }
             }
             else
             {
@@ -192,32 +212,13 @@ public sealed class MpvRuntime : IAsyncDisposable
         SetOption(context, "audio-buffer", "0.2");
     }
 
-    /// <summary>
-    /// 软件 render API 配置：需要 CPU 可读帧，使用 D3D11VA copy-back；
-    /// 缩放/抖动由 zimg 完成，输出 full-range RGB 与 AwAUI 位图对齐。
-    /// </summary>
+    // 位图输出需要 CPU 可读帧。只在需要下采样时缩放，避免对每帧做单线程误差扩散。
     private static void ConfigureSoftwareRender(IntPtr context)
     {
         SetOption(context, "hwdec", "auto-copy-safe");
-        SetOption(context, "sws-scaler", "lanczos");
-        SetOption(context, "sws-allow-zimg", "yes");
-        SetOption(context, "zimg-scaler", "lanczos");
-        SetOption(context, "zimg-scaler-param-a", "3");
-        SetOption(context, "zimg-dither", "error-diffusion");
+        SetOption(context, "sws-scaler", "bilinear");
+        SetOption(context, "sws-allow-zimg", "no");
         SetOption(context, "video-output-levels", "full");
-    }
-
-    /// <summary>让 mpv 自己管理交换链，直接画到 AwAUI 嵌入的 HWND 或 XID。</summary>
-    private static void ConfigureNative(IntPtr context, INativeVideoOutput output)
-    {
-        SetOption(context, "vo", "gpu");
-        SetOption(context, "gpu-api", "d3d11");
-        SetOption(context, "hwdec", "auto-safe");
-        SetOption(context, "wid", output.WindowId.ToString(CultureInfo.InvariantCulture));
-        if (output.HighQuality)
-        {
-            ConfigureGpuQuality(context);
-        }
     }
 
     /// <summary>GPU 路径共用的高质量缩放、去色带、抖动和 HDR→SDR 设置。</summary>

@@ -114,7 +114,8 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
 
     // 仅在首次播放前创建原生子窗口。挂载期间首个布局尚未完成。
     private IVideoOutput GetVideoOutput() =>
-        _output ??= VideoOutputFactory.Create(HostWindow, settings, _post, () => Invalidate());
+        _output ??= VideoOutputFactory.Create(HostWindow, settings, _post, () => Invalidate(),
+            Root?.GpuInterop, () => Run(Player.RecoverVideoAsync));
 
     private async Task InitializeAsync()
     {
@@ -161,7 +162,7 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
         _lifetime.Cancel();
         _query?.Cancel();
         SingleInstanceService.ArgumentsReceived -= Activate;
-        // 先让 NativeViewHost 把裸 HWND / XID 从裁剪容器摘下，保持父窗口和消息循环存活。
+        // 先让 NativeViewHost 把XID 从裁剪容器摘下，保持父窗口和消息循环存活。
         Invalidate();
         try
         {

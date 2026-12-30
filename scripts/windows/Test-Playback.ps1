@@ -75,8 +75,20 @@ function Measure-Picture($app, $stage, $seconds) {
 }
 
 $script:badPictures = @()
-foreach ($mode in 'software', 'native') {
-    @{ UseNativeVideoRendering = ($mode -eq 'native') } | ConvertTo-Json | Set-Content $settings
+$env:AVASTUDIO_VIDEO_LOG = '1'
+$videoLog = Join-Path $profilePath 'logs/video.log'
+foreach ($mode in 'default', 'shared', 'software', 'quality') {
+    # A hosted runner normally has no physical GPU. Force the AwAUI D3D11 backend
+    # for the shared texture checks so WARP also exercises the real DXGI interop.
+    $env:AWAUI_RENDERER = if ($mode -eq 'default') { $null } else { 'd3d11' }
+    $options = switch ($mode) {
+        'default'  { @{} }
+        'shared'   { @{ UseNativeVideoRendering = $true } } # 1.0.3 migration
+        'quality'  { @{ UseGpuVideoRendering = $true } }
+        'software' { @{ VideoRendering = 'Software' } }
+    }
+    $options | ConvertTo-Json | Set-Content $settings
+    if (Test-Path $videoLog) { Clear-Content $videoLog }
     $paths = foreach ($i in 1..3) {
         $copy = Join-Path $env:RUNNER_TEMP "$mode clip $i.mp4"
         Copy-Item $clip $copy
@@ -100,12 +112,15 @@ foreach ($mode in 'software', 'native') {
         if (![VideoProbe]::MoveWindow($window, 10, 10, 690, 480, $true)) { throw 'Cannot resize player' }
         Start-Sleep -Milliseconds 250
         Measure-Picture $app "$mode resize" 1.2
+        $normal = [VideoProbe]::Size($window)
         [VideoProbe]::Key($window, 0x7a) # F11
         Start-Sleep -Milliseconds 750
         Measure-Picture $app "$mode fullscreen" 2
+        if ([VideoProbe]::Size($window) -eq $normal) { $script:badPictures += "$mode did not enter fullscreen" }
         [VideoProbe]::Key($window, 0x7a)
         Start-Sleep -Milliseconds 400
         Measure-Picture $app "$mode restore" 2
+        if ([VideoProbe]::Size($window) -ne $normal) { $script:badPictures += "$mode did not restore" }
         do {
             Start-Sleep -Milliseconds 200
             if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 60) { throw 'Playback stalled' }
@@ -122,6 +137,20 @@ foreach ($mode in 'software', 'native') {
     } finally {
         if (!$app.HasExited) { $app.Kill() }
         $app.Dispose()
+        if (Test-Path $videoLog) {
+            $diagnostics = Get-Content $videoLog -Raw
+            Write-Host $diagnostics
+            $expected = switch ($mode) {
+                'default'  { 'present (bitmap|d3d11)' }
+                'software' { 'present bitmap' }
+                default    { 'present d3d11' }
+            }
+            if ($diagnostics -notmatch $expected -or $diagnostics -match 'fallback:') {
+                $script:badPictures += "$mode unexpected rendering path"
+            }
+        } else {
+            $script:badPictures += "$mode no frames presented"
+        }
         if (Test-Path $log) {
             Get-Content $log -Tail 25
             throw 'AvaStudio logged an unhandled exception'

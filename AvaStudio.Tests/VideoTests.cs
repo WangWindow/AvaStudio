@@ -1,0 +1,67 @@
+using AwAUI;
+using AvaStudio.Platform;
+using AvaStudio.Playback;
+using AvaStudio.Playback.Mpv;
+using AvaStudio.Services.Settings;
+using Xunit;
+
+namespace AvaStudio.Tests;
+
+public sealed class VideoTests
+{
+    [Fact]
+    public void PositionThrottleIgnoresRevisionButKeepsSeeksAndTrackChanges()
+    {
+        var playing = PlaybackSnapshot.Initial with { Phase = PlaybackPhase.Playing };
+        var tick = playing with { Revision = 42, Position = TimeSpan.FromMilliseconds(41) };
+        var soon = TimeSpan.FromMilliseconds(99);
+        Assert.False(MpvSession.ShouldPublish(tick, playing, soon));
+        Assert.True(MpvSession.ShouldPublish(tick, playing, TimeSpan.FromMilliseconds(100)));
+        Assert.False(MpvSession.ShouldPublish(tick, tick, TimeSpan.FromSeconds(2)));
+        Assert.True(MpvSession.ShouldPublish(tick with { Generation = 1 }, playing, soon));
+        Assert.True(MpvSession.ShouldPublish(tick with { IsBusy = true }, playing, soon));
+        Assert.True(MpvSession.ShouldPublish(tick with { Phase = PlaybackPhase.Ended }, playing, soon));
+        var paused = playing with { Phase = PlaybackPhase.Paused };
+        Assert.True(MpvSession.ShouldPublish(paused, playing, soon));
+        Assert.True(MpvSession.ShouldPublish(paused with { Position = TimeSpan.FromSeconds(10) }, paused, soon));
+    }
+
+    [Theory]
+    [InlineData(1160, 760, 160, 90, false, 160, 90)]
+    [InlineData(1160, 760, 160, 90, true, 1160, 652)]
+    [InlineData(3840, 2160, 3840, 2160, false, 2560, 1440)]
+    [InlineData(3840, 2160, 3840, 2160, true, 3840, 2160)]
+    [InlineData(1600, 800, 1080, 1920, true, 450, 800)]
+    [InlineData(800, 400, 0, 0, false, 800, 400)]
+    [InlineData(0, 0, 3840, 2160, true, 0, 0)]
+    public void FitOutputWithoutSoftwareUpscaling(int width, int height, int sourceWidth, int sourceHeight,
+        bool accelerated, int expectedWidth, int expectedHeight)
+    {
+        var target = CompositedVideoOutput.TargetSize(new PixelSize(width, height),
+            new PixelSize(sourceWidth, sourceHeight), accelerated);
+        Assert.Equal(new PixelSize(expectedWidth, expectedHeight), target);
+    }
+
+    [Theory]
+    [InlineData(true, VideoRenderingMode.HighQuality)]
+    [InlineData(false, VideoRenderingMode.Automatic)]
+    public void LegacyWindowModeMigratesAndSoftwareOverridePersists(bool quality, VideoRenderingMode expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("avastudio-video-");
+        try
+        {
+            File.WriteAllText(Path.Combine(directory.FullName, "settings.json"),
+                $$"""{"UseNativeVideoRendering":true,"UseGpuVideoRendering":{{(quality ? "true" : "false")}},"Volume":37}""");
+            var settings = new AppSettingsService(directory.FullName);
+            Assert.Equal(expected, settings.VideoRendering);
+            settings.SetVideoRendering(VideoRenderingMode.Software);
+            var reloaded = new AppSettingsService(directory.FullName);
+            Assert.Equal(VideoRenderingMode.Software, reloaded.VideoRendering);
+            Assert.Equal(37, reloaded.Volume);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+}

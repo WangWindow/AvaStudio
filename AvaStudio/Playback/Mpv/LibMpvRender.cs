@@ -5,7 +5,7 @@ namespace AvaStudio.Playback.Mpv;
 
 /// <summary>
 /// 视频输出使用的最小 libmpv render API 封装。软件渲染上下文把画面写入调用方提供的
-/// BGRA 缓冲区，OpenGL 后端直接绘制到 窗口帧缓冲区。
+/// BGRA 缓冲区，D3D11 输出共享纹理，OpenGL 后端直接绘制到窗口帧缓冲区。
 /// </summary>
 internal static partial class LibMpvRender
 {
@@ -23,6 +23,11 @@ internal static partial class LibMpvRender
     internal const int ParamSwStride = 19;
     internal const int ParamSwPointer = 20;
 
+    internal const int ParamD3D11InitParams = 21;
+    internal const int ParamD3D11Fbo = 22;
+    internal const ulong UpdateFrame = 1;
+
+    internal const string ApiTypeD3D11 = "d3d11";
     internal const string ApiTypeOpenGl = "opengl";
     internal const string ApiTypeSoftware = "sw";
 
@@ -42,6 +47,10 @@ internal static partial class LibMpvRender
         IntPtr renderContext,
         IntPtr callback,
         IntPtr callbackContext);
+
+    [LibraryImport(LibMpv.LibraryName)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial ulong mpv_render_context_update(IntPtr renderContext);
 
     [LibraryImport(LibMpv.LibraryName)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
