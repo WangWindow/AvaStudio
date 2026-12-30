@@ -72,9 +72,9 @@ internal sealed class CompositedVideoOutput(
     private int _generation;
     private bool _redraw;
     private bool _disposed;
-    private volatile bool _failed;
+    private int _failed;
 
-    public bool Accelerated => createDevice is not null && !_failed;
+    public bool Accelerated => createDevice is not null && Volatile.Read(ref _failed) == 0;
     public bool HighQuality => Accelerated && highQuality;
 
     public Node Surface => new GpuViewport
@@ -181,7 +181,7 @@ internal sealed class CompositedVideoOutput(
             }
 
             var size = TargetSize(_viewport, _video, Accelerated, HighQuality);
-            if (size.IsEmpty || (_failed && session.Device is not null))
+            if (size.IsEmpty || (!Accelerated && session.Device is not null))
             {
                 // 浏览资料库时不做色彩转换，也不阻塞 mpv 的视频时钟。
                 session.Renderer.SkipFrame();
@@ -243,12 +243,11 @@ internal sealed class CompositedVideoOutput(
 
     internal bool DisableAcceleration(string reason)
     {
-        if (!Accelerated)
+        if (createDevice is null || Interlocked.Exchange(ref _failed, 1) != 0)
         {
             return false;
         }
 
-        _failed = true;
         VideoDiagnostics.Write($"fallback: {reason}");
         return true;
     }

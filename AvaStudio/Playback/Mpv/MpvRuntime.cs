@@ -215,7 +215,8 @@ public sealed class MpvRuntime : IAsyncDisposable
     // 位图输出需要 CPU 可读帧。只在需要下采样时缩放，避免对每帧做单线程误差扩散。
     private static void ConfigureSoftwareRender(IntPtr context)
     {
-        SetOption(context, "hwdec", "auto-copy-safe");
+        // Windows 兼容模式或设备失效后不再通过同一驱动解码，即使它支持回读。
+        SetOption(context, "hwdec", OperatingSystem.IsWindows() ? "no" : "auto-copy-safe");
         SetOption(context, "sws-scaler", "bilinear");
         SetOption(context, "sws-allow-zimg", "no");
         SetOption(context, "video-output-levels", "full");

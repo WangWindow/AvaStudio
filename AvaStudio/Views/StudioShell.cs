@@ -112,7 +112,7 @@ internal sealed partial class StudioShell(AppSettingsService settings, string[] 
         Run(InitializeAsync);
     }
 
-    // 仅在首次播放前创建原生子窗口。挂载期间首个布局尚未完成。
+    // 首次播放视频时再获取已挂载窗口的图形互操作能力。
     private IVideoOutput GetVideoOutput() =>
         _output ??= VideoOutputFactory.Create(HostWindow, settings, _post, () => Invalidate(),
             Root?.GpuInterop, () => Run(Player.RecoverVideoAsync));

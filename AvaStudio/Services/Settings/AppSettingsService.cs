@@ -70,7 +70,6 @@ public sealed class AppSettingsService
             RecordRecentPlayback = DefaultRecordRecentPlayback;
             VideoRendering = VideoRenderingMode.Automatic;
         }
-
     }
 
     /// <summary>应用数据目录。</summary>

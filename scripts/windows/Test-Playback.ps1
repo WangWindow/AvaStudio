@@ -218,6 +218,9 @@ foreach ($mode in 'default', 'shared', 'software', 'quality', 'raster') {
             if ($mixed -and $diagnostics -notmatch 'video 1920x1080 ') {
                 $script:badPictures += "$mode missing HEVC video"
             }
+            if ($mode -eq 'software' -and $diagnostics -notmatch 'hwdec=no') {
+                $script:badPictures += "$mode missing CPU decode"
+            }
             if ($mode -eq 'default' -and $diagnostics -match 'adapter 1414:008C' -and
                 $diagnostics -notmatch 'present bitmap') {
                 $script:badPictures += "$mode unexpected GPU emulation"

@@ -46,6 +46,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
     private MpvSession? _session;
     private bool _audioOnly;
+    private long _lastSnapshotRevision = -1;
     private long _lastPlayedGeneration = -1;
     private bool _disposed;
     private bool _autoAdvancePending;
@@ -700,6 +701,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             ThrowIfDisposed();
             var session = new MpvSession(runtime, _post);
             _session = session;
+            _lastSnapshotRevision = -1;
             _lastPlayedGeneration = -1;
             session.SnapshotChanged += OnSnapshotChanged;
             await session.SetVolumeAsync(_volume, cancellationToken).ConfigureAwait(true);
@@ -793,11 +795,13 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>处理引擎快照；该回调已经被调度到 UI 线程。</summary>
     private void OnSnapshotChanged(object? sender, PlaybackSnapshotChangedEventArgs e)
     {
-        if (_disposed || !ReferenceEquals(sender, _session))
+        // 播放命令和 mpv 回调可能来自不同线程。较晚到达的旧快照不能撤销换片或恢复。
+        if (_disposed || !ReferenceEquals(sender, _session) || e.Snapshot.Revision < _lastSnapshotRevision)
         {
             return;
         }
 
+        _lastSnapshotRevision = e.Snapshot.Revision;
         var previous = _snapshot.Phase;
         _snapshot = e.Snapshot;
         if (previous != _snapshot.Phase)

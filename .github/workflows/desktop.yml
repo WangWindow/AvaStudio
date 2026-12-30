@@ -27,14 +27,6 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.0.x"
-      - name: Run tests
-        run: dotnet test AvaStudio.slnx -c Release
-      - name: Compile the native desktop executable
-        run: >-
-          dotnet publish AvaStudio.Desktop/AvaStudio.Desktop.csproj
-          -c Release -r ${{ matrix.rid }} --self-contained true
-          -p:PublishAot=true -p:TrimmerSingleWarn=false
-          -o artifacts/desktop
       - name: Load the Windows playback runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -44,7 +36,15 @@ jobs:
           if ((Get-FileHash $bundle -Algorithm SHA256).Hash -ne '759a4d5d77858786968ee1921f75b2e66a1ff923181085aeeb95bb9da410f101') {
             throw "Unexpected libmpv bundle"
           }
-          Expand-Archive -Path $bundle -DestinationPath ./artifacts/desktop/libmpv/win-x64
+          Expand-Archive -Path $bundle -DestinationPath ./runtimes/libmpv/win-x64
+      - name: Run tests
+        run: dotnet test AvaStudio.slnx -c Release -p:TestPlayback=${{ runner.os == 'Windows' }}
+      - name: Compile the native desktop executable
+        run: >-
+          dotnet publish AvaStudio.Desktop/AvaStudio.Desktop.csproj
+          -c Release -r ${{ matrix.rid }} --self-contained true
+          -p:PublishAot=true -p:TrimmerSingleWarn=false
+          -o artifacts/desktop
       - name: Verify Windows video pixels, playback transitions and exit
         if: runner.os == 'Windows'
         shell: pwsh

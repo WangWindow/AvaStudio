@@ -113,7 +113,7 @@ internal sealed partial class StudioShell
             var detail = settings.VideoRendering switch
             {
                 VideoRenderingMode.HighQuality => "GPU 缩放、去色带和 HDR 色调映射。",
-                VideoRenderingMode.Software => "使用位图合成，适合排查黑屏或闪烁。",
+                VideoRenderingMode.Software => "软件解码和位图合成，适合排查黑屏或闪烁。",
                 _ => "优先使用 D3D11 共享纹理。",
             };
             content.Children.Add(Setting(L.Cpu, "视频渲染", detail + "重启后生效。", Box("segment",
