@@ -21,6 +21,21 @@ public sealed class LibraryTests : IDisposable
 
     private LibraryService CreateLibrary() => new(_settings, new ArtworkStore(_settings.SettingsDirectory));
 
+    [Fact]
+    public async Task PlaybackFillsMissingDurationInHistoryAndPreservesKnownDuration()
+    {
+        var clip = Item(Path.Combine(_directory, "clip.mkv"));
+        File.WriteAllText(clip.Path, "");
+        var duration = TimeSpan.FromSeconds(6);
+        _library.MarkPlayed(clip, duration);
+        var restored = CreateLibrary();
+        await restored.InitializeAsync();
+        Assert.Equal(duration, Assert.Single(restored.RecentItems).Duration);
+        Assert.Equal(TimeSpan.Zero, clip.Duration);
+        _library.MarkPlayed(clip with { Duration = duration }, TimeSpan.FromSeconds(5));
+        Assert.Equal(duration, Assert.Single(_library.RecentItems).Duration);
+    }
+
     private static MediaItem Item(string name)
     {
         // Match the real library. Music can start without constructing a video output.

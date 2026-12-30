@@ -9,6 +9,7 @@ $history = Join-Path $profilePath 'recent.json'
 $settings = Join-Path $profilePath 'settings.json'
 $log = Join-Path $profilePath 'logs/crash.log'
 $clip = (Resolve-Path ./AvaStudio.Tests/Fixtures/colors.mp4).Path
+$hdClip = (Resolve-Path ./AvaStudio.Tests/Fixtures/colors-1080p.mkv).Path
 
 # Sample only the center of our own video window. The synthetic fixture continuously
 # rotates hue, so advancing playback time with a black/frozen surface must fail.
@@ -145,9 +146,13 @@ foreach ($mode in 'default', 'shared', 'software', 'quality', 'raster') {
     }
     $options | ConvertTo-Json | Set-Content $settings
     if (Test-Path $videoLog) { Clear-Content $videoLog }
+    # Exercise a real resolution and codec change on both the default and
+    # shared texture paths. The second clip is visible during F11 and restore.
+    $mixed = $mode -in 'default', 'shared'
     $paths = foreach ($i in 1..3) {
-        $copy = Join-Path $env:RUNNER_TEMP "$mode clip $i.mp4"
-        Copy-Item $clip $copy
+        $source = if ($mixed -and $i -eq 2) { $hdClip } else { $clip }
+        $copy = Join-Path $env:RUNNER_TEMP "$mode clip $i$([IO.Path]::GetExtension($source))"
+        Copy-Item $source $copy
         $copy
     }
     $files = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
@@ -209,6 +214,13 @@ foreach ($mode in 'default', 'shared', 'software', 'quality', 'raster') {
             }
             if ($diagnostics -notmatch $expected -or $diagnostics -match 'fallback:') {
                 $script:badPictures += "$mode unexpected rendering path"
+            }
+            if ($mixed -and $diagnostics -notmatch 'video 1920x1080 ') {
+                $script:badPictures += "$mode missing HEVC video"
+            }
+            if ($mode -eq 'default' -and $diagnostics -match 'adapter 1414:008C' -and
+                $diagnostics -notmatch 'present bitmap') {
+                $script:badPictures += "$mode unexpected GPU emulation"
             }
         } else {
             $script:badPictures += "$mode no frames presented"

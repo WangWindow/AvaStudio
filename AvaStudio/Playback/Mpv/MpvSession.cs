@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using AvaStudio.Platform;
 
 namespace AvaStudio.Playback.Mpv;
 
@@ -788,6 +789,10 @@ public sealed class MpvSession : IPlaybackSession
         }
 
         _runtime.SetDisplaySize(width, height);
+        if (VideoDiagnostics.Enabled && width > 0 && height > 0)
+        {
+            VideoDiagnostics.Write($"video {width}x{height} hwdec={GetStringProperty("hwdec-current") ?? "unknown"}");
+        }
     }
 
     private void HandleCommandReply(MpvEvent mpvEvent)

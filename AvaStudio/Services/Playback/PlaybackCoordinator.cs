@@ -815,7 +815,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             && _currentItem is { } item && MediaPath.Comparer.Equals(_snapshot.Source?.Path, item.Path))
         {
             _lastPlayedGeneration = _snapshot.Generation;
-            _library.MarkPlayed(item);
+            _library.MarkPlayed(item, _snapshot.Duration.GetValueOrDefault());
         }
 
         if (previous != _snapshot.Phase && _snapshot.Phase is PlaybackPhase.Ended or PlaybackPhase.Stopped or PlaybackPhase.Failed)
