@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using AvaStudio.Platform;
 
 namespace AvaStudio.Playback.Mpv;
 
@@ -358,7 +359,8 @@ public sealed class MpvSession : IPlaybackSession
         _ = ThreadPool.QueueUserWorkItem(static state => ((Action)state!).Invoke(), publish);
     }
 
-    private async Task LoadAsync(LocalMediaSource source, CancellationToken cancellationToken)
+    internal async Task LoadAsync(LocalMediaSource source, CancellationToken cancellationToken,
+        TimeSpan start = default, bool paused = false)
     {
         ThrowIfClosed();
         TaskCompletionSource<int> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -375,8 +377,8 @@ public sealed class MpvSession : IPlaybackSession
                 generation = ++_generation;
                 _source = source;
                 _phase = PlaybackPhase.Opening;
-                _intent = PlaybackIntent.Play;
-                _position = TimeSpan.Zero;
+                _intent = paused ? PlaybackIntent.Pause : PlaybackIntent.Play;
+                _position = start;
                 _duration = null;
                 _mediaKind = MediaKind.Unknown;
                 _videoFormat = null;
@@ -400,7 +402,11 @@ public sealed class MpvSession : IPlaybackSession
                 _pending.Add(requestId, completion);
             });
 
-            using MpvArgv argv = MpvArgv.Create("loadfile", source.Path, "replace");
+            // 使用单文件选项恢复进度，不向后续文件泄漏 start 或 pause 设置。
+            using MpvArgv argv = start > TimeSpan.Zero || paused
+                ? MpvArgv.Create("loadfile", source.Path, "replace", "-1",
+                    FormattableString.Invariant($"start={start.TotalSeconds:0.###},pause={(paused ? "yes" : "no")}"))
+                : MpvArgv.Create("loadfile", source.Path, "replace");
             submitError = LibMpv.mpv_command_async(_context, requestId, argv.Pointer);
         }
         finally
@@ -606,7 +612,7 @@ public sealed class MpvSession : IPlaybackSession
         {
             mutation();
             _snapshot = CreateSnapshotLocked();
-            if (!force && !ShouldPublishLocked(_snapshot))
+            if (!force && !ShouldPublish(_snapshot, _publishedSnapshot, Stopwatch.GetElapsedTime(_lastPublishTimestamp)))
             {
                 return;
             }
@@ -626,21 +632,18 @@ public sealed class MpvSession : IPlaybackSession
         }
     }
 
-    private bool ShouldPublishLocked(PlaybackSnapshot candidate)
+    internal static bool ShouldPublish(PlaybackSnapshot candidate, PlaybackSnapshot published, TimeSpan elapsed)
     {
-        if (candidate == _publishedSnapshot)
+        if (candidate == published)
         {
             return false;
         }
 
-        PlaybackSnapshot withoutPosition = candidate with { Position = _publishedSnapshot.Position };
-        if (withoutPosition == _publishedSnapshot)
-        {
-            long now = Stopwatch.GetTimestamp();
-            return now - _lastPublishTimestamp >= Stopwatch.Frequency / 10;
-        }
-
-        return true;
+        // 每次移动播放头也会递增 Revision。只对连续播放中的进度限频，保留所有状态
+        // 变化，尤其是换片和暂停时的精确定位。
+        return candidate.Phase != PlaybackPhase.Playing
+            || elapsed >= TimeSpan.FromMilliseconds(100)
+            || candidate with { Position = published.Position, Revision = published.Revision } != published;
     }
 
     private PlaybackSnapshot CreateSnapshotLocked()
@@ -761,6 +764,9 @@ public sealed class MpvSession : IPlaybackSession
             case MpvEventId.FileLoaded:
                 HandleFileLoaded();
                 break;
+            case MpvEventId.VideoReconfig:
+                UpdateDisplaySize();
+                break;
             case MpvEventId.EndFile:
                 HandleEndFile(mpvEvent);
                 break;
@@ -769,6 +775,23 @@ public sealed class MpvSession : IPlaybackSession
                 break;
             default:
                 break;
+        }
+    }
+
+    private void UpdateDisplaySize()
+    {
+        long width = GetInt64Property("dwidth");
+        long height = GetInt64Property("dheight");
+        if (width <= 0 || height <= 0)
+        {
+            width = GetInt64Property("width");
+            height = GetInt64Property("height");
+        }
+
+        _runtime.SetDisplaySize(width, height);
+        if (VideoDiagnostics.Enabled && width > 0 && height > 0)
+        {
+            VideoDiagnostics.Write($"video {width}x{height} hwdec={GetStringProperty("hwdec-current") ?? "unknown"}");
         }
     }
 
@@ -797,6 +820,11 @@ public sealed class MpvSession : IPlaybackSession
     private void HandleFileLoaded()
     {
         MediaKind trackKind = ReadTrackMediaKind();
+        if (trackKind == MediaKind.Video)
+        {
+            UpdateDisplaySize();
+        }
+
         TimeSpan? duration = TryGetDoubleProperty("duration") is double seconds && seconds > 0
             ? TimeSpan.FromSeconds(seconds)
             : null;
@@ -813,13 +841,13 @@ public sealed class MpvSession : IPlaybackSession
 
             // keep-open can set pause again at the previous EOF, even after loadfile was
             // submitted. Resume only once FILE_LOADED belongs to the active generation.
-            _ = SetPropertyNoReply("pause", LibMpv.FormatFlag, static data => Marshal.WriteInt32(data, 0));
+            bool pause = _intent == PlaybackIntent.Pause;
+            _ = SetPropertyNoReply("pause", LibMpv.FormatFlag, data => Marshal.WriteInt32(data, pause ? 1 : 0));
             _loadInFlight = false;
             _inFlightLoadId = 0;
             _sawStartFile = true;
             _failure = null;
-            _phase = PlaybackPhase.Playing;
-            _intent = PlaybackIntent.Play;
+            _phase = pause ? PlaybackPhase.Paused : PlaybackPhase.Playing;
             _isSeeking = false;
             _pausedForCache = false;
             _buffering = null;

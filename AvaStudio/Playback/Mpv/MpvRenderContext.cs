@@ -4,11 +4,8 @@ using System.Runtime.InteropServices;
 
 namespace AvaStudio.Playback.Mpv;
 
-/// <summary>
-/// 拥有一个 libmpv 软件渲染上下文。调用方必须串行化 <see cref="Render"/>；
-/// 调用方必须在渲染期间持有有效的 BGRA 缓冲区。
-/// </summary>
-internal sealed class MpvSoftwareRenderer : IDisposable
+/// <summary>libmpv 渲染上下文。渲染和释放互斥，帧通知不能获取该锁。</summary>
+internal sealed class MpvRenderContext : IDisposable
 {
     private readonly object _gate = new();
 
@@ -17,27 +14,35 @@ internal sealed class MpvSoftwareRenderer : IDisposable
     private GCHandle _self;
     private Action? _frameAvailable;
     private bool _disposed;
+    private bool _hasFrame;
 
-    /// <summary>创建“sw”渲染上下文；必须在 <c>mpv_initialize</c> 之后、加载文件之前调用。</summary>
-    public MpvSoftwareRenderer(IntPtr mpvContext)
+    /// <summary>必须在 mpv_initialize 之后、加载文件之前调用。未指定 D3D11 设备时使用软件输出。</summary>
+    public MpvRenderContext(IntPtr mpvContext, IntPtr device = default)
     {
         if (mpvContext == IntPtr.Zero)
         {
             throw new ArgumentException("libmpv 上下文不能为空。", nameof(mpvContext));
         }
 
-        IntPtr apiType = Marshal.StringToCoTaskMemUTF8(LibMpvRender.ApiTypeSoftware);
+        var api = device == IntPtr.Zero ? LibMpvRender.ApiTypeSoftware : LibMpvRender.ApiTypeD3D11;
+        IntPtr apiType = Marshal.StringToCoTaskMemUTF8(api);
         try
         {
             unsafe
             {
-                var parameters = stackalloc MpvRenderParam[2];
+                var parameters = stackalloc MpvRenderParam[3];
                 parameters[0] = new MpvRenderParam
                 {
                     Type = LibMpvRender.ParamApiType,
                     Data = apiType,
                 };
-                parameters[1] = default;
+                // render_d3d11.h 中的 mpv_d3d11_init_params 只有一个 ID3D11Device* 字段。
+                parameters[1] = device == IntPtr.Zero ? default : new MpvRenderParam
+                {
+                    Type = LibMpvRender.ParamD3D11InitParams,
+                    Data = (IntPtr)(&device),
+                };
+                parameters[2] = default;
 
                 int error = LibMpvRender.mpv_render_context_create(
                     out _renderContext,
@@ -46,7 +51,7 @@ internal sealed class MpvSoftwareRenderer : IDisposable
                 if (error < 0)
                 {
                     throw new InvalidOperationException(
-                        $"无法创建 libmpv 软件渲染上下文：{LibMpv.ErrorString(error)}。");
+                        $"无法创建 libmpv {api} 渲染上下文：{LibMpv.ErrorString(error)}。");
                 }
             }
         }
@@ -55,7 +60,10 @@ internal sealed class MpvSoftwareRenderer : IDisposable
             Marshal.FreeCoTaskMem(apiType);
         }
 
-        _format = Marshal.StringToCoTaskMemUTF8(LibMpvRender.SoftwareFormatBgr0);
+        if (device == IntPtr.Zero)
+        {
+            _format = Marshal.StringToCoTaskMemUTF8(LibMpvRender.SoftwareFormatBgr0);
+        }
     }
 
     /// <summary>注册帧通知：libmpv 的回调线程只负责触发，实际绘制由调用方调度。</summary>
@@ -84,7 +92,7 @@ internal sealed class MpvSoftwareRenderer : IDisposable
     }
 
     /// <summary>把当前视频帧渲染到 32 位 BGRA 缓冲区；失败时保留上一帧。</summary>
-    public bool Render(IntPtr buffer, int width, int height, int stride)
+    public bool Render(IntPtr buffer, int width, int height, int stride, bool redraw = true)
     {
         if (buffer == IntPtr.Zero || width <= 0 || height <= 0 || stride <= 0)
         {
@@ -93,7 +101,7 @@ internal sealed class MpvSoftwareRenderer : IDisposable
 
         lock (_gate)
         {
-            if (_disposed || _renderContext == IntPtr.Zero)
+            if (!ShouldDraw(redraw))
             {
                 return false;
             }
@@ -133,12 +141,49 @@ internal sealed class MpvSoftwareRenderer : IDisposable
                 parameters[5] = default;
 
                 int error = LibMpvRender.mpv_render_context_render(_renderContext, (IntPtr)parameters);
-                if (error < 0 && error != -2)
+                if (error < 0)
                 {
-                    // -2 是 MPV_ERROR_NOTHING_TO_RENDER：音频/暂停/首帧前属于正常状态。
                     Debug.WriteLine($"[Video] libmpv 视频渲染失败：{LibMpv.ErrorString(error)}");
                     return false;
                 }
+            }
+
+            return true;
+        }
+    }
+
+    // 即使收到回调也不一定有新画面。窗口重建、暂停时的缩放需要重绘最后一帧。
+    private bool ShouldDraw(bool redraw)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        var updated = (LibMpvRender.mpv_render_context_update(_renderContext) & LibMpvRender.UpdateFrame) != 0;
+        _hasFrame |= updated;
+        return updated || (redraw && _hasFrame);
+    }
+
+    public unsafe bool RenderTexture(IntPtr texture, bool redraw)
+    {
+        lock (_gate)
+        {
+            if (!ShouldDraw(redraw))
+            {
+                return false;
+            }
+
+            // mpv_d3d11_fbo 只包含一个 ID3D11Texture2D*，由调用方持有至渲染结束。
+            int block = 0;
+            var parameters = stackalloc MpvRenderParam[3];
+            parameters[0] = new MpvRenderParam { Type = LibMpvRender.ParamD3D11Fbo, Data = (IntPtr)(&texture) };
+            parameters[1] = new MpvRenderParam { Type = LibMpvRender.ParamBlockForTargetTime, Data = (IntPtr)(&block) };
+            parameters[2] = default;
+            int error = LibMpvRender.mpv_render_context_render(_renderContext, (IntPtr)parameters);
+            if (error < 0)
+            {
+                throw new InvalidOperationException($"D3D11 渲染失败：{LibMpv.ErrorString(error)}");
             }
 
             return true;
@@ -149,7 +194,7 @@ internal sealed class MpvSoftwareRenderer : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed)
+            if (!ShouldDraw(false))
             {
                 return;
             }
@@ -208,7 +253,7 @@ internal sealed class MpvSoftwareRenderer : IDisposable
 
         try
         {
-            if (GCHandle.FromIntPtr(userData).Target is MpvSoftwareRenderer renderer)
+            if (GCHandle.FromIntPtr(userData).Target is MpvRenderContext renderer)
             {
                 renderer.NotifyFrameAvailable();
             }

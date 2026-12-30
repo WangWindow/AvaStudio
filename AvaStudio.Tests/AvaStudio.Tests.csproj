@@ -12,4 +12,11 @@
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\AvaStudio\AvaStudio.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(TestPlayback)' == 'true'">
+    <None Include="..\runtimes\libmpv\**\*" Link="libmpv\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\colors.mp4" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TestPlayback)' != 'true'">
+    <Compile Remove="PlaybackRecoveryTests.cs" />
+  </ItemGroup>
 </Project>

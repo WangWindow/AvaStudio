@@ -74,7 +74,7 @@ public sealed class LinuxVideoThumbnailProvider : IVideoThumbnailProvider
             return null;
         }
 
-        MpvSoftwareRenderer? renderer = null;
+        MpvRenderContext? renderer = null;
         try
         {
             Configure(context);
@@ -84,7 +84,7 @@ public sealed class LinuxVideoThumbnailProvider : IVideoThumbnailProvider
                 return null;
             }
 
-            renderer = new MpvSoftwareRenderer(context);
+            renderer = new MpvRenderContext(context);
             using var frameReady = new ManualResetEventSlim(false);
             renderer.Start(() => frameReady.Set());
 

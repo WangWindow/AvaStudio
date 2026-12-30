@@ -10,7 +10,7 @@
 | 大型资料库滚动 | AwAUI 的 `ItemsRepeater` 按可见区域创建行和卡片。进度、时间和音量分别更新，播放时不反复构建资料库。 |
 | 播放栏随封面变化 | 在已解码位图上采样 8 × 8 个点，分别计算两种底色，切歌或切换主题时更新。 |
 | 非阻塞播放 | 继续使用私有 libmpv 及其事件线程。软件路径在后台交替写入两块位图，合并重复的帧请求。播放界面收起后跳过不必要的帧转换。 |
-| 原生视频窗口 | Windows 可选 D3D11。Linux X11 通过 GLX 在专用线程上绘制，等待帧通知、窗口大小或曝光变化。原生子窗口会覆盖同区域的 UI，显示控制栏时为其留出空间。 |
+| 视频与控件 | [Windows](windows-video.md) 通过共享纹理或位图把视频和控件合成在同一窗口。Linux X11 的 GLX 路径仍在专用线程上绘制到子窗口，显示控制栏时为其留出空间。 |
 
 界面使用 [AwAUI 0.3.32](https://www.nuget.org/packages/AwAUI/0.3.32)。视频路径对应这个版本的 [GpuViewport](https://github.com/AwAUI/AwAUI/blob/fcfd2bfaa01a3bb81a24bc522a16bae57586f450/src/AwAUI.UI/Nodes/GpuViewport.cs)、[NativeViewHost](https://github.com/AwAUI/AwAUI/blob/fcfd2bfaa01a3bb81a24bc522a16bae57586f450/src/AwAUI.UI/Nodes/NativeViewHost.cs) 和 [libmpv 渲染 API](https://github.com/mpv-player/mpv/blob/v0.42.0/include/mpv/render.h)。
 
@@ -23,7 +23,7 @@
 - Windows 文件路径忽略大小写，Linux 区分大小写。批量加入队列时保持输入顺序，每批只发送一次集合变更通知。
 - 最近播放最多记录 30 项，文件成功开始播放后才写入。停用记录会清空列表并删除 `recent.json`。资料库索引、已保存的播放列表和媒体原文件不受影响。
 
-## 性能对比
+## 首次迁移的性能对比
 
 比较 [原版 b1bf6a5](https://github.com/WangWindow/AvaStudio/commit/b1bf6a53f3ff31a28d30913e73e0aa3db9f344ee) 和 [AwAUI 版 2f102fb](https://github.com/WangWindow/AvaStudio/commit/2f102fbba692c6e06cf5e17f526b17aa4e07f9b8) 的播放器代码。测试使用 Debian 13 x64、.NET SDK 11.0.101、4 核 CPU 配额和无硬件图形设备的 Xvfb 桌面。下表为本次同机中位数，具体结果随主机、驱动、媒体内容和文件系统变化。
 
@@ -71,5 +71,5 @@ ffmpeg -f lavfi -i 'testsrc2=size=960x540:rate=24:duration=60' -an \
 ## 回归检查
 
 - `dotnet test AvaStudio.slnx -c Release` 覆盖队列去重与删除、缓存升级、并发写封面、历史开关、取消、音频时长、视频像素等行为。
-- [PR 检查](../.github/workflows/desktop.yml)在 Windows 和 Linux x64 构建 NativeAOT。Windows 运行发布后的程序，校验私有运行库、[合成视频](../AvaStudio.Tests/Fixtures/README.md)连续三项的播放顺序、时长及退出状态。
+- [PR 检查](../.github/workflows/desktop.yml)在 Windows 和 Linux x64 构建 NativeAOT。Windows 运行发布后的程序，检查[合成视频](../AvaStudio.Tests/Fixtures/README.md)在窗口缩放、全屏、暂停和恢复时的实际画面，同时校验私有运行库、连续三项的播放顺序、时长及退出状态。
 - Linux X11 手工与脚本检查包括播放暂停、进度与音量、MPRIS、全屏切换、GLX 和无 GLX 回退、搜索、播放列表、历史开关、损坏文件恢复和快速退出。

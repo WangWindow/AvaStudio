@@ -2,6 +2,7 @@ using AwAUI.Svg;
 using AwAUI.UI;
 using AvaStudio.Helpers;
 using AvaStudio.Models;
+using AvaStudio.Services.Settings;
 using L = AwAUI.Icons.Lucide.LucideIcons;
 using Toggle = AwAUI.Controls.ToggleSwitch;
 using static AvaStudio.Views.Ui;
@@ -109,10 +110,16 @@ internal sealed partial class StudioShell
         {
             content.Children.Add(Switch(L.Layers, "允许多个实例", settings.MultiInstance,
                 settings.SetMultiInstance, "重启后生效。"));
-            content.Children.Add(Switch(L.Cpu, "原生视频输出", settings.UseNativeVideoRendering,
-                settings.SetUseNativeVideoRendering, "使用 D3D11 子窗口，重启后生效。"));
-            content.Children.Add(Switch(L.Sparkles, "高质量 GPU 渲染", settings.UseGpuVideoRendering,
-                settings.SetUseGpuVideoRendering, "启用原生窗口、GPU 缩放和 HDR 色调映射，重启后生效。"));
+            var detail = settings.VideoRendering switch
+            {
+                VideoRenderingMode.HighQuality => "GPU 缩放、去色带和 HDR 色调映射。",
+                VideoRenderingMode.Software => "软件解码和位图合成，适合排查黑屏或闪烁。",
+                _ => "优先使用 D3D11 共享纹理。",
+            };
+            content.Children.Add(Setting(L.Cpu, "视频渲染", detail + "重启后生效。", Box("segment",
+                VideoButton(VideoRenderingMode.Automatic, "自动"),
+                VideoButton(VideoRenderingMode.HighQuality, "高画质"),
+                VideoButton(VideoRenderingMode.Software, "兼容"))));
         }
 
         content.Children.Add(Label("关于", "section-title"));
@@ -120,6 +127,13 @@ internal sealed partial class StudioShell
             Tool(L.FolderOpen, "显示设置文件", () => Reveal(settings.SettingsFilePath))));
         return content;
     }
+
+    private Button VideoButton(VideoRenderingMode mode, string name) =>
+        Press(name, settings.VideoRendering == mode ? "segment-tab active" : "segment-tab", () =>
+        {
+            settings.SetVideoRendering(mode);
+            Invalidate();
+        }, Label(name));
 
     private Button ThemeButton(string theme, string name) =>
         Press(name, settings.Theme == theme ? "segment-tab active" : "segment-tab", () =>

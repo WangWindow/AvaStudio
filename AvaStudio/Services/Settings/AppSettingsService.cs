@@ -8,6 +8,14 @@ using System.Text.Json.Serialization;
 
 namespace AvaStudio.Services.Settings;
 
+[JsonConverter(typeof(JsonStringEnumConverter<VideoRenderingMode>))]
+public enum VideoRenderingMode
+{
+    Automatic,
+    HighQuality,
+    Software,
+}
+
 /// <summary>
 /// 应用设置的本地存储。负责资料库位置、音量、静音和界面偏好；
 /// 所有写入使用临时文件加原子替换，避免半写文件。
@@ -39,12 +47,6 @@ public sealed class AppSettingsService
     /// <summary>默认记录最近播放；关闭后删除历史记录文件。</summary>
     public const bool DefaultRecordRecentPlayback = true;
 
-    /// <summary>默认使用软件视频渲染；GPU 渲染用于 HDR/高画质，内存占用更高。</summary>
-    public const bool DefaultUseGpuVideoRendering = false;
-
-    /// <summary>默认不用原生窗口输出；Windows 下可开启零拷贝低开销路径。</summary>
-    public const bool DefaultUseNativeVideoRendering = false;
-
     private readonly string _settingsFilePath;
 
     public AppSettingsService(string? settingsDirectory = null)
@@ -66,10 +68,8 @@ public sealed class AppSettingsService
             AutoAdvance = DefaultAutoAdvance;
             MultiInstance = DefaultMultiInstance;
             RecordRecentPlayback = DefaultRecordRecentPlayback;
-            UseGpuVideoRendering = DefaultUseGpuVideoRendering;
-            UseNativeVideoRendering = DefaultUseNativeVideoRendering;
+            VideoRendering = VideoRenderingMode.Automatic;
         }
-
     }
 
     /// <summary>应用数据目录。</summary>
@@ -105,17 +105,8 @@ public sealed class AppSettingsService
     /// <summary>是否记录最近播放；关闭后不再写入并删除已有记录文件。</summary>
     public bool RecordRecentPlayback { get; private set; } = DefaultRecordRecentPlayback;
 
-    /// <summary>
-    /// 是否使用 GPU 高质量视频渲染；开启后支持 HDR 色调映射和 GPU 缩放，
-    /// 但 4K 视频的私有内存会明显上升。修改后下次启动生效。
-    /// </summary>
-    public bool UseGpuVideoRendering { get; private set; } = DefaultUseGpuVideoRendering;
-
-    /// <summary>
-    /// Windows 原生视频输出：libmpv 直接渲染到原生子窗口，零拷贝、低 CPU/内存；
-    /// 播放页标题栏会改为实体，不能用 AwAUI 控件覆盖视频。修改后下次启动生效。
-    /// </summary>
-    public bool UseNativeVideoRendering { get; private set; } = DefaultUseNativeVideoRendering;
+    /// <summary>Windows 视频合成模式。无可用的硬件设备时使用软件输出。</summary>
+    public VideoRenderingMode VideoRendering { get; private set; }
 
     /// <summary>任何设置发生变化时触发；事件在 UI 线程触发。</summary>
     public event EventHandler? Changed;
@@ -182,27 +173,13 @@ public sealed class AppSettingsService
     }
 
     /// <summary>更新视频渲染模式；下次启动时由视频输出工厂读取。</summary>
-    public void SetUseGpuVideoRendering(bool useGpuVideoRendering)
+    public void SetVideoRendering(VideoRenderingMode mode)
     {
-        if (UseGpuVideoRendering == useGpuVideoRendering)
+        if (VideoRendering != mode)
         {
-            return;
+            VideoRendering = mode;
+            SaveAndNotify();
         }
-
-        UseGpuVideoRendering = useGpuVideoRendering;
-        SaveAndNotify();
-    }
-
-    /// <summary>更新是否使用 Windows 原生零拷贝视频输出；下次启动生效。</summary>
-    public void SetUseNativeVideoRendering(bool useNativeVideoRendering)
-    {
-        if (UseNativeVideoRendering == useNativeVideoRendering)
-        {
-            return;
-        }
-
-        UseNativeVideoRendering = useNativeVideoRendering;
-        SaveAndNotify();
     }
 
     /// <summary>更新是否记录最近播放。</summary>
@@ -329,8 +306,9 @@ public sealed class AppSettingsService
             AutoAdvance = document.AutoAdvance;
             MultiInstance = document.MultiInstance;
             RecordRecentPlayback = document.RecordRecentPlayback;
-            UseGpuVideoRendering = document.UseGpuVideoRendering;
-            UseNativeVideoRendering = document.UseNativeVideoRendering;
+            // 1.0.3 的子窗口模式自动迁移到共享纹理。保留原来的高画质偏好。
+            VideoRendering = document.VideoRendering
+                ?? (document.UseGpuVideoRendering ? VideoRenderingMode.HighQuality : VideoRenderingMode.Automatic);
             return true;
         }
         catch (Exception exception) when (
@@ -357,8 +335,7 @@ public sealed class AppSettingsService
                 AutoAdvance = AutoAdvance,
                 MultiInstance = MultiInstance,
                 RecordRecentPlayback = RecordRecentPlayback,
-                UseGpuVideoRendering = UseGpuVideoRendering,
-                UseNativeVideoRendering = UseNativeVideoRendering,
+                VideoRendering = VideoRendering,
             };
             AtomicFile.Write(_settingsFilePath, stream =>
                 JsonSerializer.Serialize(stream, document, AppSettingsJsonContext.Default.AppSettingsDocument));
@@ -446,9 +423,10 @@ internal sealed class AppSettingsDocument
 
     public bool RecordRecentPlayback { get; set; } = AppSettingsService.DefaultRecordRecentPlayback;
 
-    public bool UseGpuVideoRendering { get; set; } = AppSettingsService.DefaultUseGpuVideoRendering;
+    public VideoRenderingMode? VideoRendering { get; set; }
 
-    public bool UseNativeVideoRendering { get; set; } = AppSettingsService.DefaultUseNativeVideoRendering;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UseGpuVideoRendering { get; set; }
 }
 
 /// <summary>NativeAOT 友好的设置 JSON 序列化上下文。</summary>

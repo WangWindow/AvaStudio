@@ -296,7 +296,7 @@ public sealed class LibraryService
         Task.Run(() => _reader.Read(item.Path, item), token);
 
     /// <summary>记录一次播放，并更新最近播放列表。</summary>
-    public void MarkPlayed(MediaItem item)
+    public void MarkPlayed(MediaItem item, TimeSpan playbackDuration = default)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -308,6 +308,12 @@ public sealed class LibraryService
 
         _historyRevision++;
         var played = item.WithLastPlayed(DateTimeOffset.UtcNow);
+        // 部分 MKV 的标签没有提供时长。复用 libmpv 打开文件时已取得的值，避免再读文件。
+        if (played.Duration == TimeSpan.Zero && playbackDuration > TimeSpan.Zero)
+        {
+            played = played with { Duration = playbackDuration };
+        }
+
         _recentItems.RemoveAll(existing =>
             MediaPath.Comparer.Equals(existing.Path, played.Path));
         _recentItems.Insert(0, played);

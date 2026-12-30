@@ -45,6 +45,8 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
 
     private MpvSession? _session;
+    private bool _audioOnly;
+    private long _lastSnapshotRevision = -1;
     private long _lastPlayedGeneration = -1;
     private bool _disposed;
     private bool _autoAdvancePending;
@@ -545,7 +547,10 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             // 会话已销毁，保留 CurrentItem 但把引擎快照恢复为空闲；
             // 下次按播放时 TogglePlayPause 会走 PlayCurrent 重新加载文件。
             _snapshot = PlaybackSnapshot.Initial;
-            _videoOutputAccessor()?.ReleaseFrame();
+            if (!_audioOnly)
+            {
+                _videoOutputAccessor()?.ReleaseFrame();
+            }
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
         finally
@@ -625,6 +630,48 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         await session.CloseAsync().ConfigureAwait(false);
     }
 
+    // libmpv 释放正在使用的渲染上下文会关闭视频轨。重建整个会话，保留队列、
+    // 音量、静音和当前进度。只允许硬件到软件的单向回退，不循环重试损坏的媒体。
+    internal async Task RecoverVideoAsync()
+    {
+        if (_disposed || _currentItem is not { } item)
+        {
+            return;
+        }
+
+        var token = _lifetime.Token;
+        PlaybackSnapshot snapshot;
+        await _sessionGate.WaitAsync(token).ConfigureAwait(true);
+        try
+        {
+            if (_disposed || _session is null || _videoOutputAccessor() is not CompositedVideoOutput output)
+            {
+                return;
+            }
+
+            snapshot = _session.Snapshot;
+            await CloseSessionAsync().ConfigureAwait(true);
+            output.ReleaseFrame();
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+
+        if (_disposed || !ReferenceEquals(item, _currentItem)
+            || snapshot.Phase is not (PlaybackPhase.Opening or PlaybackPhase.Playing or PlaybackPhase.Paused)
+            || snapshot.Source is not { } source || !MediaPath.Comparer.Equals(item.Path, source.Path))
+        {
+            return;
+        }
+
+        var session = await EnsureSessionAsync(token).ConfigureAwait(true);
+        if (!_disposed && ReferenceEquals(item, _currentItem) && session.Snapshot.Source is null)
+        {
+            await session.LoadAsync(source, token, snapshot.Position, snapshot.Phase == PlaybackPhase.Paused);
+        }
+    }
+
     /// <summary>确保播放会话已创建；libmpv 缺失或初始化失败时抛出带中文说明的异常。</summary>
     private async Task<MpvSession> EnsureSessionAsync(CancellationToken cancellationToken)
     {
@@ -636,15 +683,25 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             ThrowIfDisposed();
             if (_session is not null)
             {
-                return _session;
+                if (!_audioOnly || !IsVideo)
+                {
+                    return _session;
+                }
+
+                await CloseSessionAsync().ConfigureAwait(true);
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfDisposed();
             }
 
-            var output = _videoOutputAccessor();
+            // 纯音乐启动时避免为封面分配完整的 D3D11 播放设备。
+            _audioOnly = !IsVideo;
+            var output = _audioOnly ? null : _videoOutputAccessor();
             runtime = await Task.Run(() => MpvRuntime.Create(output), cancellationToken).ConfigureAwait(true);
             cancellationToken.ThrowIfCancellationRequested();
             ThrowIfDisposed();
             var session = new MpvSession(runtime, _post);
             _session = session;
+            _lastSnapshotRevision = -1;
             _lastPlayedGeneration = -1;
             session.SnapshotChanged += OnSnapshotChanged;
             await session.SetVolumeAsync(_volume, cancellationToken).ConfigureAwait(true);
@@ -738,13 +795,20 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// <summary>处理引擎快照；该回调已经被调度到 UI 线程。</summary>
     private void OnSnapshotChanged(object? sender, PlaybackSnapshotChangedEventArgs e)
     {
-        if (_disposed || !ReferenceEquals(sender, _session))
+        // 播放命令和 mpv 回调可能来自不同线程。较晚到达的旧快照不能撤销换片或恢复。
+        if (_disposed || !ReferenceEquals(sender, _session) || e.Snapshot.Revision < _lastSnapshotRevision)
         {
             return;
         }
 
+        _lastSnapshotRevision = e.Snapshot.Revision;
         var previous = _snapshot.Phase;
         _snapshot = e.Snapshot;
+        if (previous != _snapshot.Phase)
+        {
+            VideoDiagnostics.Write($"playback generation={_snapshot.Generation} index={_currentIndex} phase={_snapshot.Phase} position={_snapshot.Position}");
+        }
+
         if (_snapshot.Phase is PlaybackPhase.Opening or PlaybackPhase.Playing)
         {
             PlaybackError = null;
@@ -755,7 +819,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             && _currentItem is { } item && MediaPath.Comparer.Equals(_snapshot.Source?.Path, item.Path))
         {
             _lastPlayedGeneration = _snapshot.Generation;
-            _library.MarkPlayed(item);
+            _library.MarkPlayed(item, _snapshot.Duration.GetValueOrDefault());
         }
 
         if (previous != _snapshot.Phase && _snapshot.Phase is PlaybackPhase.Ended or PlaybackPhase.Stopped or PlaybackPhase.Failed)
