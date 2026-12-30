@@ -28,7 +28,7 @@ public sealed class VideoTests
 
     [Theory]
     [InlineData(1160, 760, 160, 90, false, 160, 90)]
-    [InlineData(1160, 760, 160, 90, true, 1160, 652)]
+    [InlineData(1160, 760, 160, 90, true, 160, 90)]
     [InlineData(3840, 2160, 3840, 2160, false, 2560, 1440)]
     [InlineData(3840, 2160, 3840, 2160, true, 3840, 2160)]
     [InlineData(1600, 800, 1080, 1920, true, 450, 800)]
@@ -38,8 +38,15 @@ public sealed class VideoTests
         bool accelerated, int expectedWidth, int expectedHeight)
     {
         var target = CompositedVideoOutput.TargetSize(new PixelSize(width, height),
-            new PixelSize(sourceWidth, sourceHeight), accelerated);
+            new PixelSize(sourceWidth, sourceHeight), accelerated, false);
         Assert.Equal(new PixelSize(expectedWidth, expectedHeight), target);
+    }
+
+    [Fact]
+    public void OnlyHighQualityModeRunsUpscalingInMpv()
+    {
+        Assert.Equal(new PixelSize(1920, 1080),
+            CompositedVideoOutput.TargetSize(new PixelSize(1920, 1200), new PixelSize(640, 360), true, true));
     }
 
     [Theory]

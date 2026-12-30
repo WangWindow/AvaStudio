@@ -51,9 +51,47 @@ public static class VideoProbe
 }
 '@
 
+function Wait-ForVideo($window, $mode, $timer) {
+    # Separate cold shader compilation from steady playback. The grid is always
+    # colored. Wait for two distinct colored pixels, with a hard time limit.
+    $first = $null
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while ($wait.Elapsed.TotalSeconds -lt 5) {
+        $pixel = [VideoProbe]::Sample($window)
+        $rgb = @(($pixel -band 255), (($pixel -shr 8) -band 255), (($pixel -shr 16) -band 255))
+        if (($rgb | Measure-Object -Maximum).Maximum - ($rgb | Measure-Object -Minimum).Minimum -gt 25) {
+            if ($null -ne $first -and $pixel -ne $first) {
+                Write-Host "$mode visible motion after $($timer.ElapsedMilliseconds) ms"
+                return
+            }
+            $first = $pixel
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    throw "$mode missing first frames"
+}
+
+function Test-Pause($app, $mode) {
+    $window = $app.MainWindowHandle
+    [VideoProbe]::Key($window, 0x4b) # K
+    Start-Sleep -Milliseconds 450
+    if (![VideoProbe]::MoveWindow($window, 10, 10, 814, 535, $true)) { throw 'Cannot resize paused player' }
+    Start-Sleep -Milliseconds 500
+    $still = [VideoProbe]::Sample($window)
+    Start-Sleep -Milliseconds 350
+    if ($still -eq [uint32]::MaxValue -or ($still -band 0xf0f0f0) -eq 0 -or
+        $still -ne [VideoProbe]::Sample($window)) {
+        $script:badPictures += "$mode missing stable pause frame"
+    }
+    [VideoProbe]::Key($window, 0x4b)
+    Start-Sleep -Milliseconds 200
+    Measure-Picture $app "$mode resume" 1
+}
+
 function Measure-Picture($app, $stage, $seconds) {
     $window = $app.MainWindowHandle
     $colors = [System.Collections.Generic.HashSet[uint32]]::new()
+    $app.Refresh()
     $cpu = $app.TotalProcessorTime
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $black = 0
@@ -71,21 +109,26 @@ function Measure-Picture($app, $stage, $seconds) {
     $rss = [Math]::Round($app.WorkingSet64 / 1MB, 1)
     $size = [VideoProbe]::Size($window)
     Write-Host "$stage $size samples=$samples colors=$($colors.Count) black=$black CPU=$load% RSS=$rss MiB"
-    if ($colors.Count -lt 4 -or $black -gt $samples / 3) { $script:badPictures += $stage }
+    if ($colors.Count -lt 4 -or $black -gt 1) { $script:badPictures += $stage }
 }
 
 $script:badPictures = @()
 $env:AVASTUDIO_VIDEO_LOG = '1'
 $videoLog = Join-Path $profilePath 'logs/video.log'
-foreach ($mode in 'default', 'shared', 'software', 'quality') {
+foreach ($mode in 'default', 'shared', 'software', 'quality', 'raster') {
     # A hosted runner normally has no physical GPU. Force the AwAUI D3D11 backend
     # for the shared texture checks so WARP also exercises the real DXGI interop.
-    $env:AWAUI_RENDERER = if ($mode -eq 'default') { $null } else { 'd3d11' }
+    $env:AWAUI_RENDERER = switch ($mode) {
+        'default' { $null }
+        'raster'  { 'software' }
+        default   { 'd3d11' }
+    }
     $options = switch ($mode) {
         'default'  { @{} }
         'shared'   { @{ UseNativeVideoRendering = $true } } # 1.0.3 migration
         'quality'  { @{ UseGpuVideoRendering = $true } }
         'software' { @{ VideoRendering = 'Software' } }
+        'raster'   { @{} }
     }
     $options | ConvertTo-Json | Set-Content $settings
     if (Test-Path $videoLog) { Clear-Content $videoLog }
@@ -107,7 +150,8 @@ foreach ($mode in 'default', 'shared', 'software', 'quality') {
         if (!$app.WaitForInputIdle(15000)) { throw 'Window did not become responsive' }
         $window = $app.MainWindowHandle
         if (![VideoProbe]::MoveWindow($window, 10, 10, 960, 620, $true)) { throw 'Cannot move player' }
-        Start-Sleep -Milliseconds 650
+        Wait-ForVideo $window $mode $timer
+        Start-Sleep -Milliseconds 300
         Measure-Picture $app "$mode window" 3
         if (![VideoProbe]::MoveWindow($window, 10, 10, 690, 480, $true)) { throw 'Cannot resize player' }
         Start-Sleep -Milliseconds 250
@@ -132,6 +176,8 @@ foreach ($mode in 'default', 'shared', 'software', 'quality') {
             }
         }
         Write-Host "Verified playback of all three clips in $mode mode"
+        Start-Sleep -Milliseconds 650
+        Test-Pause $app $mode
         if (!$app.CloseMainWindow() -or !$app.WaitForExit(20000)) { throw 'Window did not close' }
         if ($app.ExitCode -ne 0) { throw "Unexpected exit code $($app.ExitCode)" }
     } finally {
@@ -143,6 +189,7 @@ foreach ($mode in 'default', 'shared', 'software', 'quality') {
             $expected = switch ($mode) {
                 'default'  { 'present (bitmap|d3d11)' }
                 'software' { 'present bitmap' }
+                'raster'   { 'present bitmap' }
                 default    { 'present d3d11' }
             }
             if ($diagnostics -notmatch $expected -or $diagnostics -match 'fallback:') {

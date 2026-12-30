@@ -139,6 +139,18 @@ internal static unsafe partial class D3D11Native
         public uint Usage, BindFlags, CpuAccessFlags, MiscFlags;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AdapterDesc1
+    {
+        public fixed char Description[128];
+        public uint VendorId, DeviceId, SubSysId, Revision;
+        public nuint DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+        public uint LuidLow, LuidHigh, Flags;
+    }
+
+    [LibraryImport("dxgi.dll")]
+    private static partial int CreateDXGIFactory1(Guid* iid, nint* factory);
+
     [LibraryImport("d3d11.dll")]
     private static partial int D3D11CreateDevice(nint adapter, uint driver, nint software, uint flags,
         uint* levels, uint count, uint sdk, nint* device, uint* featureLevel, nint* immediateContext);
@@ -148,15 +160,31 @@ internal static unsafe partial class D3D11Native
 
     internal static bool SupportsHardware()
     {
+        // D3D11_DRIVER_TYPE_HARDWARE 在仅有 Microsoft Basic Render Driver 的系统上
+        // 也可能成功。检查 DXGI 第一个适配器，和 AwAUI 使用的默认设备保持一致。
+        nint factory = 0, adapter = 0;
         try
         {
-            uint level = FeatureLevel11, selected;
-            // 只查询能力，无需保留空闲设备。无显卡环境不默认用 WARP 在 CPU 上模拟 GPU。
-            return D3D11CreateDevice(0, Hardware, 0, BgraSupport, &level, 1, SdkVersion, null, &selected, null) >= 0;
+            var iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+            Check(CreateDXGIFactory1(&iid, &factory), "CreateDXGIFactory1");
+            var enumerate = (delegate* unmanaged[Stdcall]<nint, uint, nint*, int>)Slot(factory, 12);
+            Check(enumerate(factory, 0, &adapter), "IDXGIFactory1.EnumAdapters1");
+            var describe = (delegate* unmanaged[Stdcall]<nint, AdapterDesc1*, int>)Slot(adapter, 10);
+            AdapterDesc1 desc;
+            Check(describe(adapter, &desc), "IDXGIAdapter1.GetDesc1");
+            VideoDiagnostics.Write($"adapter {desc.VendorId:X4}:{desc.DeviceId:X4} flags={desc.Flags}");
+            const uint software = 2;
+            return (desc.Flags & software) == 0 && !(desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
         }
-        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or GpuInteropException)
         {
+            VideoDiagnostics.Write(e.Message);
             return false;
+        }
+        finally
+        {
+            Release(ref adapter);
+            Release(ref factory);
         }
     }
 

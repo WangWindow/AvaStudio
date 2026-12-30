@@ -129,7 +129,7 @@ internal sealed class CompositedVideoOutput(
 
     // dwidth/dheight 已经考虑了片源的像素宽高比。无需在 CPU 上把小视频放大成
     // 4K 窗口的尺寸，也无需每帧转换和上传信箱黑边。最终等比缩放交给 AwAUI。
-    internal static PixelSize TargetSize(PixelSize viewport, PixelSize video, bool accelerated)
+    internal static PixelSize TargetSize(PixelSize viewport, PixelSize video, bool accelerated, bool highQuality)
     {
         if (viewport.IsEmpty)
         {
@@ -140,7 +140,12 @@ internal sealed class CompositedVideoOutput(
         var scale = Math.Min((double)viewport.Width / source.Width, (double)viewport.Height / source.Height);
         if (!accelerated)
         {
-            scale = Math.Min(scale, Math.Min(1, Math.Min(2560d / source.Width, 1440d / source.Height)));
+            scale = Math.Min(scale, Math.Min(2560d / source.Width, 1440d / source.Height));
+        }
+
+        if (!highQuality)
+        {
+            scale = Math.Min(scale, 1);
         }
 
         return new PixelSize(Math.Max(1, (int)Math.Round(source.Width * scale)),
@@ -169,7 +174,7 @@ internal sealed class CompositedVideoOutput(
                 return;
             }
 
-            var size = TargetSize(_viewport, _video, Accelerated);
+            var size = TargetSize(_viewport, _video, Accelerated, HighQuality);
             if (size.IsEmpty || (_failed && _device is not null))
             {
                 // 浏览资料库时不做色彩转换，也不阻塞 mpv 的视频时钟。
@@ -196,7 +201,7 @@ internal sealed class CompositedVideoOutput(
             if (success)
             {
                 frame.Present(_surface);
-                if (_front is null)
+                if (_front?.Size != frame.Size)
                 {
                     VideoDiagnostics.Write($"present {(_device is null ? "bitmap" : "d3d11")} {size.Width}x{size.Height}");
                 }
