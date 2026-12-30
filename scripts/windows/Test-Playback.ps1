@@ -51,6 +51,19 @@ public static class VideoProbe
 }
 '@
 
+function Read-History {
+    # AvaStudio atomically replaces recent.json. A Get-Content handle without
+    # FILE_SHARE_DELETE can prevent the very update this test is waiting for.
+    $stream = [IO.File]::Open($history, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $reader = [IO.StreamReader]::new($stream)
+        try { return $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 function Wait-ForVideo($window, $mode, $timer) {
     # Separate cold shader compilation from steady playback. The grid is always
     # colored. Wait for two distinct colored pixels, with a hard time limit.
@@ -146,7 +159,7 @@ foreach ($mode in 'default', 'shared', 'software', 'quality', 'raster') {
             $app.Refresh()
             if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 40) { throw "No playback in $mode mode" }
         } until ($app.MainWindowHandle -ne 0 -and (Test-Path $history) -and
-            (Get-Content $history -Raw | ConvertFrom-Json).Items[0].Path -eq $paths[0])
+            (Read-History).Items[0].Path -eq $paths[0])
         if (!$app.WaitForInputIdle(15000)) { throw 'Window did not become responsive' }
         $window = $app.MainWindowHandle
         if (![VideoProbe]::MoveWindow($window, 10, 10, 960, 620, $true)) { throw 'Cannot move player' }
@@ -167,8 +180,10 @@ foreach ($mode in 'default', 'shared', 'software', 'quality', 'raster') {
         if ([VideoProbe]::Size($window) -ne $normal) { $script:badPictures += "$mode did not restore" }
         do {
             Start-Sleep -Milliseconds 200
-            if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 60) { throw 'Playback stalled' }
-            $items = (Get-Content $history -Raw | ConvertFrom-Json).Items
+            $items = (Read-History).Items
+            if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 35) {
+                throw "$mode playback stalled. Last recorded clip was $([IO.Path]::GetFileName($items[0].Path))"
+            }
         } until ($items[0].Path -eq $paths[2])
         for ($i = 0; $i -lt 3; $i++) {
             if ($items[$i].Path -ne $paths[2 - $i] -or $items[$i].Duration -ne '00:00:06') {

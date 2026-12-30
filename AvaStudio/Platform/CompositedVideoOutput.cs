@@ -50,9 +50,19 @@ internal sealed class CompositedVideoOutput(
     bool highQuality = false,
     Action? recover = null) : IMpvRenderVideoOutput
 {
+    // 一次性发布设备与上下文。切换页面可能与后台初始化并行，UI 不应释放一个
+    // 正在传给 mpv_render_context_create 的 ID3D11Device。
+    private sealed record RenderSession(MpvRenderContext Renderer, IVideoDevice? Device) : IDisposable
+    {
+        public void Dispose()
+        {
+            Renderer.Dispose();
+            Device?.Dispose();
+        }
+    }
+
     private readonly GpuSurface _surface = new();
-    private MpvRenderContext? _renderer;
-    private IVideoDevice? _device;
+    private RenderSession? _session;
     private IVideoFrame? _front;
     private IVideoFrame? _spare;
     private PixelSize _viewport;
@@ -81,38 +91,36 @@ internal sealed class CompositedVideoOutput(
     // 在加载文件前的初始化线程调用。硬件初始化失败时使用新的 mpv 实例和软件选项。
     public void AttachMpvContext(IntPtr mpvContext)
     {
-        MpvRenderContext renderer;
+        var device = Accelerated ? createDevice!() : null;
+        MpvRenderContext? renderer = null;
         try
         {
-            if (Accelerated)
-            {
-                _device ??= createDevice!();
-            }
-            renderer = new MpvRenderContext(mpvContext, _device?.Handle ?? IntPtr.Zero);
+            renderer = new MpvRenderContext(mpvContext, device?.Handle ?? IntPtr.Zero);
+            var session = new RenderSession(renderer, device);
+            Interlocked.Exchange(ref _session, session)?.Dispose();
+            renderer.Start(RequestFrame);
         }
         catch
         {
-            _device?.Dispose();
-            _device = null;
+            Interlocked.Exchange(ref _session, null);
+            renderer?.Dispose();
+            device?.Dispose();
             throw;
         }
-
-        Interlocked.Exchange(ref _renderer, renderer)?.Dispose();
-        renderer.Start(RequestFrame);
     }
 
     public Task<bool> ReleaseMpvContextAsync(CancellationToken cancellationToken = default)
     {
-        Interlocked.Exchange(ref _renderer, null)?.Dispose();
+        Interlocked.Exchange(ref _session, null)?.Dispose();
         return Task.FromResult(true);
     }
 
     public void SetDisplaySize(PixelSize size)
     {
-        var renderer = Volatile.Read(ref _renderer);
+        var session = Volatile.Read(ref _session);
         post(() =>
         {
-            if (!_disposed && ReferenceEquals(renderer, _renderer) && size != _video)
+            if (!_disposed && ReferenceEquals(session, _session) && size != _video)
             {
                 _video = size;
                 Resize(_viewport);
@@ -164,21 +172,21 @@ internal sealed class CompositedVideoOutput(
     private async void RenderNext()
     {
         IVideoFrame? frame = null;
-        var renderer = Volatile.Read(ref _renderer);
+        var session = Volatile.Read(ref _session);
         var generation = _generation;
         try
         {
             Interlocked.Exchange(ref _requested, 0);
-            if (_disposed || renderer is null)
+            if (_disposed || session is null)
             {
                 return;
             }
 
             var size = TargetSize(_viewport, _video, Accelerated, HighQuality);
-            if (size.IsEmpty || (_failed && _device is not null))
+            if (size.IsEmpty || (_failed && session.Device is not null))
             {
                 // 浏览资料库时不做色彩转换，也不阻塞 mpv 的视频时钟。
-                renderer.SkipFrame();
+                session.Renderer.SkipFrame();
                 return;
             }
 
@@ -189,11 +197,11 @@ internal sealed class CompositedVideoOutput(
             if (frame?.Size != size)
             {
                 frame?.Dispose();
-                frame = _device?.CreateFrame(size) ?? new BitmapFrame(size);
+                frame = session.Device?.CreateFrame(size) ?? new BitmapFrame(size);
             }
 
-            var success = await Task.Run(() => frame.Render(renderer, redraw)).ConfigureAwait(true);
-            if (_disposed || generation != _generation || !ReferenceEquals(renderer, _renderer))
+            var success = await Task.Run(() => frame.Render(session.Renderer, redraw)).ConfigureAwait(true);
+            if (_disposed || generation != _generation || !ReferenceEquals(session, _session))
             {
                 return;
             }
@@ -203,8 +211,9 @@ internal sealed class CompositedVideoOutput(
                 frame.Present(_surface);
                 if (_front?.Size != frame.Size)
                 {
-                    VideoDiagnostics.Write($"present {(_device is null ? "bitmap" : "d3d11")} {size.Width}x{size.Height}");
+                    VideoDiagnostics.Write($"present {(session.Device is null ? "bitmap" : "d3d11")} {size.Width}x{size.Height}");
                 }
+
                 _spare = _front;
                 _front = frame;
             }
@@ -218,7 +227,7 @@ internal sealed class CompositedVideoOutput(
         catch (Exception exception)
         {
             Debug.WriteLine($"[Video] {exception}");
-            if (!_disposed && generation == _generation && ReferenceEquals(renderer, _renderer))
+            if (!_disposed && generation == _generation && ReferenceEquals(session, _session))
             {
                 FailDevice(exception.Message);
             }
@@ -274,18 +283,16 @@ internal sealed class CompositedVideoOutput(
         _front?.Dispose();
         _spare?.Dispose();
         _front = _spare = null;
-        if (Volatile.Read(ref _renderer) is null)
+        if (Volatile.Read(ref _session) is null)
         {
             _video = default;
-            _device?.Dispose();
-            _device = null;
         }
     }
 
     public void Dispose()
     {
         _disposed = true;
-        Interlocked.Exchange(ref _renderer, null)?.Dispose();
+        Interlocked.Exchange(ref _session, null)?.Dispose();
         ReleaseFrame();
         _surface.Dispose();
     }

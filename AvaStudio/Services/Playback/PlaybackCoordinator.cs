@@ -800,6 +800,11 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
         var previous = _snapshot.Phase;
         _snapshot = e.Snapshot;
+        if (previous != _snapshot.Phase)
+        {
+            VideoDiagnostics.Write($"playback generation={_snapshot.Generation} index={_currentIndex} phase={_snapshot.Phase} position={_snapshot.Position}");
+        }
+
         if (_snapshot.Phase is PlaybackPhase.Opening or PlaybackPhase.Playing)
         {
             PlaybackError = null;

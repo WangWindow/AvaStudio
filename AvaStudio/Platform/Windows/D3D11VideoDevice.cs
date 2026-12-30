@@ -12,6 +12,7 @@ namespace AvaStudio.Platform.Windows;
 /// </summary>
 internal sealed class D3D11VideoDevice : IVideoDevice
 {
+    private readonly Lock _gate = new();
     private readonly GpuInteropFeature _interop;
     private nint _handle;
 
@@ -31,9 +32,22 @@ internal sealed class D3D11VideoDevice : IVideoDevice
         VideoDiagnostics.Write(HasHardware ? "device hardware" : "device WARP");
     }
 
-    public IVideoFrame CreateFrame(PixelSize size) => new SharedFrame(_interop, _handle, size);
+    public IVideoFrame CreateFrame(PixelSize size)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_handle == 0, this);
+            return new SharedFrame(_interop, _handle, size);
+        }
+    }
 
-    public void Dispose() => D3D11Native.Release(ref _handle);
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            D3D11Native.Release(ref _handle);
+        }
+    }
 
     private sealed class SharedFrame : IVideoFrame
     {

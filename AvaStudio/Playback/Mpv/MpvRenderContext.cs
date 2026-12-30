@@ -14,6 +14,7 @@ internal sealed class MpvRenderContext : IDisposable
     private GCHandle _self;
     private Action? _frameAvailable;
     private bool _disposed;
+    private bool _hasFrame;
 
     /// <summary>必须在 mpv_initialize 之后、加载文件之前调用。未指定 D3D11 设备时使用软件输出。</summary>
     public MpvRenderContext(IntPtr mpvContext, IntPtr device = default)
@@ -152,8 +153,17 @@ internal sealed class MpvRenderContext : IDisposable
     }
 
     // 即使收到回调也不一定有新画面。窗口重建、暂停时的缩放需要重绘最后一帧。
-    private bool ShouldDraw(bool redraw) => !_disposed
-        && ((LibMpvRender.mpv_render_context_update(_renderContext) & LibMpvRender.UpdateFrame) != 0 || redraw);
+    private bool ShouldDraw(bool redraw)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        var updated = (LibMpvRender.mpv_render_context_update(_renderContext) & LibMpvRender.UpdateFrame) != 0;
+        _hasFrame |= updated;
+        return updated || (redraw && _hasFrame);
+    }
 
     public unsafe bool RenderTexture(IntPtr texture, bool redraw)
     {
@@ -184,7 +194,7 @@ internal sealed class MpvRenderContext : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed)
+            if (!ShouldDraw(false))
             {
                 return;
             }

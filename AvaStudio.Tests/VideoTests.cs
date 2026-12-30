@@ -1,4 +1,5 @@
 using AwAUI;
+using AwAUI.UI;
 using AvaStudio.Platform;
 using AvaStudio.Playback;
 using AvaStudio.Playback.Mpv;
@@ -9,6 +10,31 @@ namespace AvaStudio.Tests;
 
 public sealed class VideoTests
 {
+    [Fact]
+    public void DeviceLossFallsBackOnlyOnceEvenIfViewportIsRecreated()
+    {
+        var recoveries = 0;
+        using var output = new CompositedVideoOutput(action => action(),
+            () => throw new InvalidOperationException(), highQuality: true, recover: () => recoveries++);
+        Assert.True(output.Accelerated);
+        Assert.True(output.HighQuality);
+        ((GpuViewport)output.Surface).OnContextLost!();
+        ((GpuViewport)output.Surface).OnContextLost!();
+        Assert.False(output.Accelerated);
+        Assert.False(output.HighQuality);
+        Assert.Equal(1, recoveries);
+    }
+
+    [Fact]
+    public void SoftwareOutputDoesNotRestartOnDeviceLoss()
+    {
+        var recoveries = 0;
+        using var output = new CompositedVideoOutput(action => action(), recover: () => recoveries++);
+        ((GpuViewport)output.Surface).OnContextLost!();
+        Assert.False(output.Accelerated);
+        Assert.Equal(0, recoveries);
+    }
+
     [Fact]
     public void PositionThrottleIgnoresRevisionButKeepsSeeksAndTrackChanges()
     {
