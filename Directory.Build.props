@@ -7,7 +7,7 @@
     <AvaStudioFramework Condition="'$(AvaStudioPlatform)' == 'Windows'">net11.0-windows10.0.19041.0</AvaStudioFramework>
 
     <!-- 版本号唯一来源：打包脚本从此处读取；CI/发布时可用 -p:Version=... 覆盖。 -->
-    <Version Condition="'$(Version)' == ''">1.0.2</Version>
+    <Version Condition="'$(Version)' == ''">1.0.3</Version>
     <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">$(Version)</AssemblyVersion>
     <FileVersion Condition="'$(FileVersion)' == ''">$(Version)</FileVersion>
     <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>
